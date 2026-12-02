@@ -275,6 +275,25 @@ button { cursor: pointer; }
           <button type="button" data-v="1:1"><i class="ratio" style="width:12px;height:12px"></i>1:1</button>
         </div>
       </div>
+      <div class="field"><span class="label">Export quality</span>
+        <div class="seg" id="quality-seg">
+          <button type="button" data-v="1080">1080p</button>
+          <button type="button" data-v="4k">4K</button>
+        </div>
+      </div>
+      <div class="field"><span class="label">Frame rate</span>
+        <div class="seg" id="fps-seg">
+          <button type="button" data-v="30">30 fps</button>
+          <button type="button" data-v="60">60 fps (smoother)</button>
+        </div>
+      </div>
+      <div class="field"><span class="label">Video length</span>
+        <div class="seg" id="length-seg">
+          <button type="button" data-v="full">Full trip</button>
+          <button type="button" data-v="30">30 s</button>
+          <button type="button" data-v="15">15 s Short</button>
+        </div>
+      </div>
       <div class="field"><span class="label">Camera</span>
         <div class="seg" id="camera-seg">
           <button type="button" data-v="follow">Follow each leg</button>
@@ -451,7 +470,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "" };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full" };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -631,8 +650,9 @@ function computeVisited() {
   }
 }
 
+let RES = 1;   // 2 while exporting 4K
 function setFormat() {
-  [W, H] = FORMATS[S.format] || FORMATS["16:9"];
+  [W, H] = (FORMATS[S.format] || FORMATS["16:9"]).map(v => v * RES);
   U = Math.min(W, H) / 1080;
   canvas.width = W; canvas.height = H; base.width = W; base.height = H; baseKey = "";
   sizeMapEl();
@@ -813,7 +833,7 @@ function lum(hex) {
 // ---------- street map (MapLibre GL, OpenFreeMap tiles) ----------
 // The map renders into its own WebGL canvas at the video size; each frame we move its camera to ours,
 // render it synchronously and copy it under the route, so preview, Present and export all match.
-const MAP_RATIO = 2;
+let MAP_RATIO = 2;   // map pixels per CSS pixel; doubles for 4K so the map shows the same view, just sharper
 const mapEl = document.getElementById("basemap");
 let map = null, mapStyleKey = "", mapReady = false, visitedKey = "";
 const OFM = "https://tiles.openfreemap.org/styles/";
@@ -848,6 +868,8 @@ function initMap() {
   map.on("error", () => {});
 }
 function sizeMapEl() {
+  MAP_RATIO = 2 * RES;
+  if (map && map.getPixelRatio() !== MAP_RATIO) map.setPixelRatio(MAP_RATIO);
   mapEl.style.width = W / MAP_RATIO + "px"; mapEl.style.height = H / MAP_RATIO + "px";
   if (map) map.resize();
 }
@@ -1824,21 +1846,22 @@ function playSound(c, dest, kind, at) {
   }
 }
 // schedule scene time `from`..end, with scene time `from` heard at context time `at`
-function scheduleAudio(c, dest, at, from) {
+// k > 1 plays the scene k times faster (short videos); the music itself keeps its normal speed
+function scheduleAudio(c, dest, at, from, k = 1) {
   const end = TL.total;
   if (AUDIO.buf && S.musicId) {
     const src = c.createBufferSource(); src.buffer = AUDIO.buf; src.loop = true;
     const g = c.createGain(), vol = S.musicVol == null ? 0.8 : +S.musicVol;
     g.gain.setValueAtTime(vol, at);
-    const fadeAt = at + Math.max(0, end - from - 2.5);
-    g.gain.setValueAtTime(vol, fadeAt); g.gain.linearRampToValueAtTime(0, at + (end - from) + 0.3);
+    const heard = (end - from) / k, fadeAt = at + Math.max(0, heard - 2.5);
+    g.gain.setValueAtTime(vol, fadeAt); g.gain.linearRampToValueAtTime(0, at + heard + 0.3);
     src.connect(g); g.connect(dest);
-    src.start(at, from % AUDIO.buf.duration); src.stop(at + (end - from) + 0.35);
+    src.start(at, from % AUDIO.buf.duration); src.stop(at + heard + 0.35);
     if (c === AUDIO.ctx) AUDIO.musicGain = g;
   }
   if (S.sfx !== false) {
     const fx = c.createGain(); fx.gain.value = 0.8; fx.connect(dest);
-    for (const e of soundEvents()) if (e.t >= from - 0.05) playSound(c, fx, e.k, at + Math.max(0, e.t - from));
+    for (const e of soundEvents()) if (e.t >= from - 0.05) playSound(c, fx, e.k, at + Math.max(0, e.t - from) / k);
   }
 }
 function startAudio(from) {
@@ -1854,9 +1877,9 @@ function startAudio(from) {
 function stopAudio() {
   if (AUDIO.live) { try { AUDIO.live.disconnect(); } catch (e) {} AUDIO.live = null; AUDIO.musicGain = null; }
 }
-async function renderAudio(lead, seconds) {
+async function renderAudio(lead, seconds, k) {
   const sr = 48000, c = new OfflineAudioContext(2, Math.ceil(seconds * sr), sr);
-  scheduleAudio(c, c.destination, lead, 0);
+  scheduleAudio(c, c.destination, lead, 0, k);
   return c.startRendering();
 }
 async function pickAudioCodec() {
@@ -2290,6 +2313,8 @@ document.querySelectorAll("#format-seg button").forEach(b => b.addEventListener(
 document.querySelectorAll("#camera-seg button").forEach(b => b.addEventListener("click", () => { S.camera = b.dataset.v; syncControls(); routeChanged(); }));
 document.querySelectorAll("#zoom-seg button").forEach(b => b.addEventListener("click", () => { S.zoom = b.dataset.v; syncControls(); routeChanged(); }));
 document.querySelectorAll("#view-seg button").forEach(b => b.addEventListener("click", () => { S.view = b.dataset.v; syncControls(); routeChanged(); }));
+for (const [seg, key, num] of [["quality-seg", "quality"], ["fps-seg", "fps", true], ["length-seg", "length"]])
+  document.querySelectorAll(`#${seg} button`).forEach(b => b.addEventListener("click", () => { S[key] = num ? +b.dataset.v : b.dataset.v; syncControls(); persist(); }));
 const speedEl = document.getElementById("speed"), speedOut = document.getElementById("speed-out");
 speedEl.value = S.speed;
 speedEl.addEventListener("input", () => { S.speed = +speedEl.value; speedOut.textContent = `${S.speed.toFixed(1)} s`; routeChanged(); });
@@ -2300,6 +2325,9 @@ function syncControls() {
   document.querySelectorAll("#camera-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.camera)));
   document.querySelectorAll("#zoom-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.zoom)));
   document.querySelectorAll("#view-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.view || "flat"))));
+  document.querySelectorAll("#quality-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.quality || "1080"))));
+  document.querySelectorAll("#fps-seg button").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.v === (+S.fps || 30))));
+  document.querySelectorAll("#length-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.length || "full"))));
   speedOut.textContent = `${(+S.speed).toFixed(1)} s`;
   holdOut.textContent = `${(+S.hold).toFixed(1)} s`;
 }
@@ -2396,30 +2424,35 @@ const browserSave = { save: async ({ filename, data }) => {
   return { status: "saved" };
 } };
 const downloadsP = (window.claude && typeof window.claude.use === "function") ? window.claude.use("downloads").catch(() => browserSave) : Promise.resolve(browserSave);
+const exportFps = () => (+S.fps === 60 ? 60 : 30);
+const exportBitrate = () => (W * H > 4e6 ? 40e6 : 10e6) * (exportFps() === 60 ? 1.5 : 1);
 async function pickCodec() {
   if (typeof VideoEncoder === "undefined" || typeof Mp4Muxer === "undefined") return null;
-  for (const codec of ["avc1.640033", "avc1.640028", "avc1.4d0028", "avc1.42003e"]) {
-    try { const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: 10e6, framerate: 30 }); if (r.supported) return codec; } catch (e) {}
+  for (const codec of ["avc1.640034", "avc1.640033", "avc1.64002a", "avc1.640028", "avc1.4d0028", "avc1.42003e"]) {
+    try { const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: exportBitrate(), framerate: exportFps() }); if (r.supported) return codec; } catch (e) {}
   }
   return null;
 }
 // renders each frame only after its map tiles have arrived, so close-up street views stay sharp
 async function renderMp4(codec) {
-  const fps = 30, lead = 0.4, tail = 0.4, n = Math.ceil((TL.total + lead + tail) * fps);
+  const fps = exportFps(), lead = 0.4, tail = 0.4;
+  // short videos play the whole trip faster so it fits (never slower than normal)
+  const k = S.length && S.length !== "full" ? Math.max(1, TL.total / (+S.length - lead - tail)) : 1;
+  const n = Math.ceil((TL.total / k + lead + tail) * fps);
   // soundtrack first (music + travel sounds), so the file gets an audio track when there is something to hear
   let ac = null, sound = null;
   if ((S.musicId && AUDIO.buf) || S.sfx !== false) {
     ac = await pickAudioCodec();
-    if (ac) { statusEl.innerHTML = '<span class="rec-dot"></span> Mixing sound…'; sound = await renderAudio(lead, n / fps); }
+    if (ac) { statusEl.innerHTML = '<span class="rec-dot"></span> Mixing sound…'; sound = await renderAudio(lead, n / fps, k); }
   }
   const muxer = new Mp4Muxer.Muxer({ target: new Mp4Muxer.ArrayBufferTarget(), video: { codec: "avc", width: W, height: H },
     ...(sound ? { audio: { codec: ac.mux, numberOfChannels: 2, sampleRate: 48000 } } : {}), fastStart: "in-memory" });
   let fail = null;
   const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: e => { fail = e; } });
-  enc.configure({ codec, width: W, height: H, bitrate: 10e6, framerate: fps });
+  enc.configure({ codec, width: W, height: H, bitrate: exportBitrate(), framerate: fps });
   for (let f = 0; f < n; f++) {
     if (fail) throw fail;
-    const t = Math.max(0, Math.min(TL.total, f / fps - lead));
+    const t = Math.max(0, Math.min(TL.total, (f / fps - lead) * k));
     tNow = t; draw(t);
     const until = performance.now() + 6000;
     while (!mapSettled() && performance.now() < until) { await wait(40); draw(t); }
@@ -2445,17 +2478,24 @@ exportBtn.addEventListener("click", async () => {
   if (recording) return;
   if (S.stops.length < 2) return setStatus("Add at least two stops to make a video.", true);
   const downloads = await downloadsP;
-  const codec = await pickCodec();
+  const big = S.quality === "4k";
+  const resize = r => { RES = r; setFormat(); TL = null; buildTimeline(); };
+  if (big) resize(2);
+  let codec = await pickCodec();
+  if (!codec && big) { resize(1); codec = await pickCodec(); if (codec) setStatus("4K isn't supported in this browser, so this export is 1080p."); }
   if (codec) {
+    const tag = [W >= 3000 || H >= 3000 ? "4k" : "", exportFps() === 60 ? "60fps" : "", S.length && S.length !== "full" ? `${S.length}s` : ""].filter(Boolean).join("-");
     recording = true; exportBtn.disabled = true;
     pause(); await preloadMap(); syncTransport();
     let blob = null;
     try { blob = await renderMp4(codec); }
     catch (e) { setStatus("Rendering failed in this browser. Use Present and screen-record it instead.", true); }
+    if (RES !== 1) resize(1);
     recording = false; exportBtn.disabled = false; tNow = TL.total; draw(tNow); syncTransport();
-    if (blob) await saveVideo(downloads, blob, "mp4");
+    if (blob) await saveVideo(downloads, blob, "mp4", tag);
     return;
   }
+  if (RES !== 1) resize(1);
   const mime = pickMime();
   if (!mime || !canvas.captureStream) return setStatus("This browser can't record video. Use Present and screen-record it instead.", true);
   recording = true; exportBtn.disabled = true;
@@ -2481,9 +2521,9 @@ exportBtn.addEventListener("click", async () => {
   recording = false; exportBtn.disabled = false; syncTransport();
   await saveVideo(downloads, new Blob(chunks, { type: mime.m }), mime.ext);
 });
-async function saveVideo(downloads, blob, ext) {
+async function saveVideo(downloads, blob, ext, tag = "") {
   const slug = (S.title || "route").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "route";
-  const filename = `${slug}-${S.format.replace(":", "x")}.${ext}`;
+  const filename = `${slug}-${S.format.replace(":", "x")}${tag ? "-" + tag : ""}.${ext}`;
   setStatus(`Video ready (${(blob.size / 1048576).toFixed(1)} MB). Confirm the save to download it.`);
   try {
     await downloads.save({ filename, data: blob });
