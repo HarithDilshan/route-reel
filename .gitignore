@@ -1,0 +1,5 @@
+# the offline artifact version and its 40 MB of map images stay local
+tiles/
+route-reel.html
+.claude/
+.DS_Store
