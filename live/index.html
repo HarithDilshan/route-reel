@@ -1494,27 +1494,39 @@ function drawMarker(x, y, sc, th, kind) {
   ctx.beginPath(); ctx.arc(0, 0, 8.5 * U, 0, Math.PI * 2); ctx.fillStyle = th.route; ctx.fill();
   ctx.restore();
 }
-function drawLabel(x, y, text, alpha, th, placed, kind) {
+// Stop name pills. Each label tries spots right/left of its pin, then stepped above and below,
+// and takes the first one that covers no other label, no other pin and no title/distance box.
+// A label that had to move away from its pin gets a thin leader line back to it.
+const LABEL_SLOT = new Map();   // stop key -> last spot used, tried first so labels don't hop between frames
+function drawLabel(x, y, text, alpha, th, placed, kind, key, pins) {
   if (!isFinite(x) || !isFinite(y)) return;
   if (alpha <= 0 || !text) return;
-  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.save();
   ctx.font = `700 ${30 * U}px "Bricolage Grotesque", "Manrope", sans-serif`;
   const tw = ctx.measureText(text).width, ph = 50 * U, pw = tw + 32 * U;
-  const gap = (kind ? 36 : 24) * U;
-  let lx = x + gap, ly = y - ph / 2;
-  if (lx + pw > W - 20 * U) lx = x - gap - pw;
-  for (const r of placed) {
-    if (lx < r.x + r.w && lx + pw > r.x && ly < r.y + r.h && ly + ph > r.y) ly = (y < r.y + r.h / 2) ? r.y - ph - 6 * U : r.y + r.h + 6 * U;
-  }
-  ly = Math.max(16 * U, Math.min(H - ph - 16 * U, ly));
-  // keep labels out from under the title and distance boxes: try the other side of the pin, else hide it
-  const under = (ax) => CHIPS.some(r => ax < r.x + r.w && ax + pw > r.x && ly < r.y + r.h && ly + ph > r.y);
-  if (under(lx)) {
-    const alt = lx > x ? x - gap - pw : x + gap;
-    if (alt < 16 * U || alt + pw > W - 16 * U || under(alt)) { ctx.restore(); return; }
-    lx = alt;
-  }
+  const gap = (kind ? 36 : 24) * U, step = ph + 8 * U, edge = 16 * U;
+  const spots = [];
+  for (const dy of [0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5]) for (const side of [1, -1]) spots.push([side, dy]);
+  const hit = (ax, ay, r) => ax < r.x + r.w && ax + pw > r.x && ay < r.y + r.h && ay + ph > r.y;
+  const at = ([side, dy]) => [side > 0 ? x + gap : x - gap - pw, y - ph / 2 + dy * step];
+  const free = sp => {
+    const [lx, ly] = at(sp);
+    if (lx < edge || ly < edge || lx + pw > W - edge || ly + ph > H - edge) return false;
+    return !placed.some(r => hit(lx, ly, r)) && !CHIPS.some(r => hit(lx, ly, r)) && !pins.some(r => r.key !== key && hit(lx, ly, r));
+  };
+  const last = LABEL_SLOT.get(key);
+  const sp = (last && free(last)) ? last : spots.find(free);
+  if (!sp) { ctx.restore(); return; }       // nowhere clear (very crowded frame): leave this one out
+  LABEL_SLOT.set(key, sp);
+  const [lx, ly] = at(sp);
   placed.push({ x: lx, y: ly, w: pw, h: ph });
+  ctx.globalAlpha = alpha;
+  if (sp[1] !== 0) {
+    const ex = sp[0] > 0 ? lx : lx + pw, ey = ly + ph / 2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(ex, ey);
+    ctx.strokeStyle = th.labelBg; ctx.lineWidth = 2.5 * U; ctx.globalAlpha = alpha * 0.85; ctx.stroke();
+    ctx.globalAlpha = alpha;
+  }
   ctx.shadowColor = "rgba(0,0,0,.25)"; ctx.shadowBlur = 12 * U; ctx.shadowOffsetY = 3 * U;
   rr(ctx, lx, ly, pw, ph, ph / 2); ctx.fillStyle = th.labelBg; ctx.fill();
   ctx.shadowColor = "transparent";
@@ -1816,13 +1828,20 @@ function draw(t) {
     drawMarker(x, y, easeOutBack(k), th, s.kind);
   });
   if (S.labels) {
+    // stops at the same place (a trip that ends where it began) share one label: "Day 1, Day 10 · Colombo"
+    const groups = [], pins = [];
     TL.st.forEach((s, i) => {
       const at = TL.appear[i];
       if (t < at) return;
       const [x, y] = proj(cam, s);
-      const day = s.day && s.day.trim();
-      drawLabel(x, y, day ? `${day} · ${s.name}` : s.name, clamp01((t - at - 0.1) / 0.35), th, placed, s.kind);
+      if (!isFinite(x)) return;
+      const day = s.day && s.day.trim(), alpha = clamp01((t - at - 0.1) / 0.35);
+      pins.push({ key: i, x: x - 26 * U, y: y - 26 * U, w: 52 * U, h: 52 * U });
+      const g = groups.find(g => g.name === s.name && Math.hypot(g.x - x, g.y - y) < 12 * U);
+      if (g) { if (day) g.days.push(day); g.alpha = Math.max(g.alpha, alpha); pins[pins.length - 1].key = g.key; return; }
+      groups.push({ key: i, x, y, name: s.name, days: day ? [day] : [], alpha, kind: s.kind });
     });
+    for (const g of groups) drawLabel(g.x, g.y, g.days.length ? `${g.days.join(", ")} · ${g.name}` : g.name, g.alpha, th, placed, g.kind, g.key, pins);
   }
   // finished legs keep a small icon at their middle, so viewers see how each part was traveled
   if (S.legIcons) for (const L of TL.legs) {
