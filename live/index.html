@@ -353,6 +353,36 @@ button { cursor: pointer; }
       </div>
       <label class="toggle"><input type="checkbox" id="opt-sfx" checked> Travel sounds (plane whoosh, train horn, engine, arrival chime)</label>
     </section>
+
+    <section class="card" aria-labelledby="brand-h">
+      <h2 id="brand-h">Your branding</h2>
+      <div class="field"><span class="label">Logo or watermark</span>
+        <div class="music-row">
+          <img class="thumb" id="logo-thumb" alt="Your logo" hidden>
+          <button class="ghost" id="logo-btn" type="button">Add logo</button>
+          <button class="ghost" id="logo-del" type="button" hidden>Remove</button>
+        </div>
+        <input type="file" id="logo-file" accept="image/*" hidden>
+        <p class="hint-line">A PNG with a transparent background looks best. It sits in a corner of every frame.</p>
+      </div>
+      <div class="field">
+        <label class="label" for="handle-in">Channel name or handle</label>
+        <input class="text-in" id="handle-in" type="text" maxlength="40" placeholder="@yourchannel">
+      </div>
+      <div class="field"><span class="label">Watermark corner</span>
+        <div class="seg" id="corner-seg">
+          <button type="button" data-v="tl">Top left</button>
+          <button type="button" data-v="tr">Top right</button>
+          <button type="button" data-v="bl">Bottom left</button>
+          <button type="button" data-v="br">Bottom right</button>
+        </div>
+      </div>
+      <label class="toggle"><input type="checkbox" id="opt-endcard"> End card at the finish (logo, channel, trip totals, your message)</label>
+      <div class="field">
+        <label class="label" for="endtext-in">End card message</label>
+        <input class="text-in" id="endtext-in" type="text" maxlength="60" placeholder="Subscribe for more trips">
+      </div>
+    </section>
   </aside>
 
   <section class="stage" aria-label="Preview">
@@ -485,7 +515,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false, light: true, elev: true };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false, light: true, elev: true, logoId: null, handle: "", corner: "tr", endCard: false, endText: "" };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -562,7 +592,7 @@ async function addIcon(stop, file) {
 }
 function dropPhoto(id) {
   // an image may be shared by a duplicated trip; only delete it when no trip uses it
-  if (Object.values(STORE.trips).some(tr => tr.stops.some(s => s.photoId === id || s.iconId === id))) return;
+  if (Object.values(STORE.trips).some(tr => tr.logoId === id || tr.stops.some(s => s.photoId === id || s.iconId === id))) return;
   const p = PHOTOS.get(id); if (p) URL.revokeObjectURL(p.url);
   PHOTOS.delete(id);
   idb("readwrite", st => st.delete(id)).catch(() => {});
@@ -579,6 +609,13 @@ async function loadPhotos() {
       } catch (e) { /* image unavailable in this browser */ }
     }
   }
+  if (S.logoId && !PHOTOS.has(S.logoId)) {
+    try {
+      const blob = await idb("readonly", st => st.get(S.logoId));
+      if (blob) PHOTOS.set(S.logoId, { img: await createImageBitmap(blob), url: URL.createObjectURL(blob) }); else S.logoId = null;
+    } catch (e) { /* logo unavailable in this browser */ }
+  }
+  renderBrand();
   TL = null; buildTimeline(); tNow = TL.total; renderStops(); requestDraw();
 }
 const hasCard = s => !!(s && ((s.photoId && PHOTOS.has(s.photoId)) || (s.note && s.note.trim()) || (s.day && s.day.trim()) || s.nights > 0));
@@ -791,8 +828,9 @@ function buildTimeline() {
   }
   const outroMove = follow && n > 1 ? 1.2 : 0;
   const outro = { t0: t, t1: t + outroMove, camFrom: prevCam };
-  const total = n ? t + outroMove + 1.8 : 0;
-  TL = { st, whole, legs, intro, introCam, appear, outro, total, totalKm: cum, cards, caps, off, light: lightKeys(legs) };
+  const endT = t + outroMove + 1.2;   // the end card fades in as the camera settles on the whole trip
+  const total = n ? t + outroMove + 1.8 + (S.endCard ? END_DUR : 0) : 0;
+  TL = { st, whole, legs, intro, introCam, appear, outro, total, totalKm: cum, cards, caps, off, light: lightKeys(legs), endT: S.endCard && n ? endT : Infinity };
 }
 // ---------- day and night lighting ----------
 // each leg picks how the map is lit: day, an evening (sunset) arrival, a night arrival, or overnight travel
@@ -918,9 +956,10 @@ function elevFor(L) {
 }
 function drawElev(L, prof, k, p, th) {
   if (k <= 0) return;
-  const m = 44 * U, chip = CHIPS.find(r => r.y > H / 2), cw = chip ? chip.x + chip.w + 16 * U : m;
+  const m = 44 * U, chip = CHIPS.find(r => r.kind === "km"), cw = chip ? chip.x + chip.w + 16 * U : m;
   let w = Math.min(680 * U, W - m - cw), h = 176 * U, x = W - m - w, y = H - m - h;
   if (w < 520 * U) { w = W - 2 * m; x = m; y = (chip ? chip.y - 14 * U : H - m) - h; }
+  OVER.push({ x, y, w, h, k });
   ctx.save();
   ctx.globalAlpha = clamp01(k * 1.4);
   ctx.translate(0, (1 - easeOutBack(clamp01(k))) * 30 * U);
@@ -1762,10 +1801,82 @@ function chipRects() {
   if (S.km && TL.legs.length) {
     ctx.font = `700 ${44 * U}px "JetBrains Mono", monospace`;
     const vw = ctx.measureText("0".repeat(Math.max(5, fmtKm(TL.totalKm).length))).width;
-    out.push({ x: m - 8 * U, y: H - m - 116 * U, w: vw + 64 * U, h: 124 * U });
+    out.push({ x: m - 8 * U, y: H - m - 116 * U, w: vw + 64 * U, h: 124 * U, kind: "km" });
   }
   ctx.restore();
+  BRAND = brandRect(out);
+  if (BRAND) out.push({ x: BRAND.x - 8 * U, y: BRAND.y - 8 * U, w: BRAND.w + 16 * U, h: BRAND.h + 16 * U, kind: "brand" });
   return out;
+}
+// ---------- your branding: corner watermark and end card ----------
+const END_DUR = 3.4;
+let BRAND = null;
+let OVER = [];   // panels on screen this frame (cards, banners, captions, elevation) with how far each has faded in
+function brandRect(chips) {
+  const logo = S.logoId && PHOTOS.get(S.logoId), handle = (S.handle || "").trim();
+  if (!logo && !handle) return null;
+  const m = 40 * U, lh = 72 * U;
+  ctx.save(); ctx.font = `800 ${28 * U}px "Manrope", sans-serif`;
+  const tw = handle ? Math.min(ctx.measureText(handle).width, 420 * U) : 0;
+  ctx.restore();
+  let dw = 0, dh = 0;
+  if (logo) { dw = Math.min(lh * logo.img.width / logo.img.height, 220 * U); dh = dw * logo.img.height / logo.img.width; }
+  const gap = logo && handle ? 14 * U : 0, w = dw + gap + tw, h = Math.max(dh, handle ? 40 * U : 0);
+  const c = S.corner || "tr", top = c[0] === "t";
+  const x = c[1] === "r" ? W - m - w : m;
+  let y = top ? m : H - m - h - (c === "br" ? 22 * U : 0);   // bottom right leaves room for the map credits
+  for (const r of chips) if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) y = top ? r.y + r.h + 14 * U : r.y - 14 * U - h;
+  return { x, y, w, h, dw, dh, tw, gap, logo, handle };
+}
+function drawWatermark(k) {
+  const b = BRAND;
+  if (!b) return;
+  // step aside while a card or panel covers the corner
+  for (const o of OVER) if (b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y) k = Math.min(k, 1 - clamp01(o.k * 1.4));
+  if (k <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = 0.92 * k;
+  ctx.shadowColor = "rgba(0,0,0,.45)"; ctx.shadowBlur = 10 * U; ctx.shadowOffsetY = 2 * U;
+  if (b.logo) ctx.drawImage(b.logo.img, b.x, b.y + (b.h - b.dh) / 2, b.dw, b.dh);
+  if (b.handle) {
+    ctx.font = `800 ${28 * U}px "Manrope", sans-serif`; ctx.fillStyle = "#FFFFFF"; ctx.textBaseline = "middle";
+    ctx.fillText(b.handle, b.x + b.dw + b.gap, b.y + b.h / 2, b.tw);
+  }
+  ctx.restore();
+}
+function drawEndCard(k, th) {
+  const u = U * (H > W ? 1.3 : 1);   // bigger text for vertical Shorts
+  if (k <= 0) return;
+  const e = clamp01(k), logo = S.logoId && PHOTOS.get(S.logoId), handle = (S.handle || "").trim();
+  const title = (S.title || "").trim() || S.name || "";
+  const n = TL.st.length, countries = new Set(S.stops.map(s => s.country).filter(Boolean)).size;
+  const stats = [`${n} stop${n === 1 ? "" : "s"}`, fmtKm(TL.totalKm), countries > 1 ? `${countries} countries` : ""].filter(Boolean).join(" · ");
+  const msg = (S.endText || "").trim() || "Thanks for watching";
+  ctx.save();
+  ctx.globalAlpha = e;
+  ctx.fillStyle = "rgba(8,10,14,.86)"; ctx.fillRect(0, 0, W, H);
+  const maxW = W - 120 * U;
+  const lh = logo ? 170 * u : 0;
+  const lw = logo ? Math.min(lh * logo.img.width / logo.img.height, maxW * 0.6) : 0, lhh = logo ? lw * logo.img.height / logo.img.width : 0;
+  const rows = [];   // [height, draw(y)]
+  ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillStyle = "#FFFFFF";
+  if (logo) rows.push([lhh + 34 * u, y => ctx.drawImage(logo.img, (W - lw) / 2, y, lw, lhh)]);
+  if (title) rows.push([84 * u, y => { ctx.font = `800 ${64 * u}px "Bricolage Grotesque", "Manrope", sans-serif`; ctx.fillText(title, W / 2, y, maxW); }]);
+  rows.push([58 * u, y => { ctx.globalAlpha = e * 0.72; ctx.font = `600 ${30 * u}px "JetBrains Mono", monospace`; ctx.fillText(stats, W / 2, y, maxW); ctx.globalAlpha = e; }]);
+  rows.push([20 * u, () => {}]);
+  rows.push([80 * u, y => {
+    ctx.font = `800 ${40 * u}px "Manrope", sans-serif`;
+    const tw = Math.min(ctx.measureText(msg).width, maxW - 60 * u), pw = tw + 64 * u, ph = 72 * u;
+    rr(ctx, (W - pw) / 2, y, pw, ph, ph / 2); ctx.fillStyle = th.route; ctx.fill();
+    ctx.fillStyle = lum(th.route) > 0.6 ? "#111418" : "#FFFFFF"; ctx.textBaseline = "middle";
+    ctx.fillText(msg, W / 2, y + ph / 2 + 2 * u, maxW - 60 * u);
+    ctx.fillStyle = "#FFFFFF"; ctx.textBaseline = "top";
+  }]);
+  if (handle) rows.push([60 * u, y => { ctx.font = `700 ${34 * u}px "Manrope", sans-serif`; ctx.fillText(handle, W / 2, y + 18 * u, maxW); }]);
+  const total = rows.reduce((a, r) => a + r[0], 0);
+  let y = (H - total) / 2 + (1 - easeOutBack(e)) * 40 * u;
+  for (const [h, fn] of rows) { fn(y); y += h; }
+  ctx.restore();
 }
 function drawChips(t, th, distNow) {
   const m = 44 * U;
@@ -1895,6 +2006,7 @@ function drawLegBanner(L, k, th) {
   const w = Math.min(W - 88 * U, icon + pad * 2 + 14 * U + Math.max(tw, sw));
   let x = (W - w) / 2, y = 44 * U;
   for (const r of CHIPS) if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) y = r.y + r.h + 14 * U;
+  OVER.push({ x, y, w, h, k });
   const e = easeOutBack(clamp01(k));
   ctx.globalAlpha = clamp01(k * 1.4); ctx.translate(0, (e - 1) * 30 * U);
   ctx.shadowColor = "rgba(0,0,0,.22)"; ctx.shadowBlur = 20 * U; ctx.shadowOffsetY = 6 * U;
@@ -1921,6 +2033,7 @@ function drawCaption(text, k, th) {
   const bw = Math.max(...lines.map(l => ctx.measureText(l).width)) + 2 * padX, bh = lines.length * lh + 2 * padY;
   let y = H - m - bh - (S.km && TL.legs.length ? 130 * U : 0);
   if (CARD_SIDE === "bottom" && y + bh > CARD_TOP - 20 * U) y = CARD_TOP - 20 * U - bh;
+  OVER.push({ x: cx - bw / 2, y, w: bw, h: bh, k });
   ctx.globalAlpha = clamp01(k * 1.5);
   rr(ctx, cx - bw / 2, y, bw, bh, 16 * U); ctx.fillStyle = "rgba(10,12,16,.78)"; ctx.fill();
   ctx.fillStyle = "#FFFFFF"; ctx.textAlign = "center"; ctx.textBaseline = "top";
@@ -1942,6 +2055,7 @@ function drawCard(s, k, th) {
   if (box.side === "right") y = Math.max(m, Math.min(H - m - ch - (S.km ? 130 * U : 0), (H - ch) / 2));
   else { x = m; y = H - m - ch - (S.km && TL.legs.length ? 130 * U : 0); }
   CARD_TOP = Math.min(CARD_TOP, y + (1 - easeOutBack(clamp01(k))) * 40 * U); CARD_SIDE = box.side;
+  OVER.push({ x, y, w: cw, h: ch, k });
   const e = easeOutBack(clamp01(k));
   ctx.globalAlpha = clamp01(k * 1.4);
   ctx.translate(0, (1 - e) * 40 * U);
@@ -1980,6 +2094,7 @@ function draw(t) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   drawBaseMap(cam, th);
   applyLight(...lightAt(t));
+  OVER = [];
   if (!TL.st.length) {
     ctx.save(); ctx.fillStyle = th.text; ctx.globalAlpha = 0.85; ctx.textAlign = "center";
     ctx.font = `700 ${44 * U}px "Bricolage Grotesque", sans-serif`;
@@ -2041,7 +2156,8 @@ function draw(t) {
     if (t >= L.t0 && t <= end) drawLegBanner(L, Math.min((t - L.t0) / 0.35, (end - t) / 0.35), th);
   }
   if (S.elev !== false) for (const L of TL.legs) {
-    const end = L.td1 + 0.9;
+    // gone by the time this stop's card or subtitle comes in, so the two never stack
+    const end = TL.cards.some(cd => cd.i === L.i) || (TL.caps || []).some(cp => cp.i === L.i) ? L.td1 + 0.3 : L.td1 + 0.9;
     if (t < L.t0 || t > end) continue;
     const prof = elevFor(L);
     if (prof) drawElev(L, prof, Math.min((t - L.t0) / 0.35, (end - t) / 0.35), ease(clamp01((t - L.td0) / (L.td1 - L.td0))), th);
@@ -2056,6 +2172,9 @@ function draw(t) {
     if (t < cp.t0 || t > cp.t1) continue;
     drawCaption(TL.st[cp.i].note.trim(), Math.min((t - cp.t0) / 0.3, (cp.t1 - t) / 0.25), th);
   }
+  const endK = (t - TL.endT) / 0.6;
+  drawWatermark(1 - clamp01(endK));
+  drawEndCard(endK, th);
   // data credits, small in the corner (OpenStreetMap requires it; EOX imagery is CC BY 4.0)
   ctx.save(); ctx.font = `600 ${14 * U}px "Manrope", sans-serif`; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
   ctx.fillStyle = lum(th.ocean) > 0.5 && !th.raster ? "rgba(20,28,34,.62)" : "rgba(255,255,255,.7)";
@@ -2855,11 +2974,11 @@ ROUTE_COLORS.forEach(c => {
 const titleIn = document.getElementById("title-in");
 titleIn.value = S.title || "";
 titleIn.addEventListener("input", () => { S.title = titleIn.value; persist(); requestDraw(); });
-[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"], ["opt-light", "light"], ["opt-elev", "elev"]].forEach(([id, key]) => {
+[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"], ["opt-light", "light"], ["opt-elev", "elev"], ["opt-endcard", "endCard"]].forEach(([id, key]) => {
   const el = document.getElementById(id); el.checked = !!S[key];
   el.addEventListener("change", () => {
     S[key] = el.checked; baseKey = "";
-    if (key === "cards" || key === "km" || key === "globe" || key === "routing" || key === "captions") routeChanged(); else { persist(); requestDraw(); }
+    if (key === "cards" || key === "km" || key === "globe" || key === "routing" || key === "captions" || key === "endCard") routeChanged(); else { persist(); requestDraw(); }
   });
 });
 const holdEl = document.getElementById("hold"), holdOut = document.getElementById("hold-out");
@@ -2888,11 +3007,39 @@ function syncControls() {
   holdOut.textContent = `${(+S.hold).toFixed(1)} s`;
 }
 
+// ---------- branding controls ----------
+const logoThumb = document.getElementById("logo-thumb"), logoBtn = document.getElementById("logo-btn"), logoDel = document.getElementById("logo-del"), logoFile = document.getElementById("logo-file");
+const handleIn = document.getElementById("handle-in"), endTextIn = document.getElementById("endtext-in");
+function renderBrand() {
+  const lg = S.logoId && PHOTOS.get(S.logoId);
+  logoThumb.hidden = !lg; if (lg) logoThumb.src = lg.url;
+  logoBtn.textContent = lg ? "Change logo" : "Add logo"; logoDel.hidden = !lg;
+  handleIn.value = S.handle || ""; endTextIn.value = S.endText || "";
+  document.querySelectorAll("#corner-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.corner || "tr"))));
+  document.getElementById("opt-endcard").checked = !!S.endCard;
+}
+logoBtn.addEventListener("click", () => logoFile.click());
+logoFile.addEventListener("change", async () => {
+  const f = logoFile.files && logoFile.files[0]; logoFile.value = "";
+  if (!f) return;
+  try {
+    const { id, kept } = await storeImage(f, 512, /jpe?g/i.test(f.type) ? "image/jpeg" : "image/png");
+    const old = S.logoId; S.logoId = id; persist();
+    if (old) dropPhoto(old);
+    setStatus(kept ? "Logo added. It shows in the corner and on the end card." : "Logo added for now, but this browser won't keep it after you close the page.", !kept);
+  } catch (e) { setStatus("That file couldn't be read as an image. Try a PNG or JPG.", true); }
+  renderBrand(); requestDraw();
+});
+logoDel.addEventListener("click", () => { const old = S.logoId; S.logoId = null; persist(); dropPhoto(old); renderBrand(); requestDraw(); });
+handleIn.addEventListener("input", () => { S.handle = handleIn.value; persist(); requestDraw(); });
+endTextIn.addEventListener("input", () => { S.endText = endTextIn.value; persist(); requestDraw(); });
+document.querySelectorAll("#corner-seg button").forEach(b => b.addEventListener("click", () => { S.corner = b.dataset.v; persist(); renderBrand(); requestDraw(); }));
+
 // ---------- trips ----------
 const tripSel = document.getElementById("trip-select");
 const tripName = document.getElementById("trip-name");
 const tripDel = document.getElementById("trip-del");
-const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"], ["opt-light", "light"], ["opt-elev", "elev"]];
+const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"], ["opt-light", "light"], ["opt-elev", "elev"], ["opt-endcard", "endCard"]];
 function renderTrips() {
   const ids = Object.keys(STORE.trips);
   tripSel.innerHTML = "";
@@ -2914,7 +3061,7 @@ function switchTrip(id) {
   for (const [elId, key] of TOGGLE_IDS) document.getElementById(elId).checked = !!S[key];
   speedEl.value = S.speed; holdEl.value = S.hold;
   setFormat(); syncControls(); computeVisited(); renderTrips();
-  routeChanged(); loadPhotos(); renderMusic(); loadMusic();
+  routeChanged(); loadPhotos(); renderMusic(); loadMusic(); renderBrand();
 }
 tripSel.addEventListener("change", () => switchTrip(tripSel.value));
 tripName.addEventListener("input", () => {
@@ -2924,7 +3071,8 @@ tripName.addEventListener("input", () => {
 });
 document.getElementById("trip-new").addEventListener("click", () => {
   const id = newId();
-  const look = { mapStyle: S.mapStyle, routeColor: S.routeColor, format: S.format, camera: S.camera };
+  // a new trip keeps your look and your channel branding
+  const look = { mapStyle: S.mapStyle, routeColor: S.routeColor, format: S.format, camera: S.camera, logoId: S.logoId, handle: S.handle, corner: S.corner, endCard: S.endCard, endText: S.endText };
   STORE.trips[id] = { ...DEFAULTS, ...look, name: `Trip ${Object.keys(STORE.trips).length + 1}`, title: "", stops: [] };
   switchTrip(id);
   tripName.focus(); tripName.select();
@@ -2947,7 +3095,7 @@ tripDel.addEventListener("click", () => {
     return;
   }
   delArmed = 0; tripDel.textContent = "Delete trip";
-  const gone = STORE.current, photos = S.stops.flatMap(s => [s.photoId, s.iconId]).filter(Boolean);
+  const gone = STORE.current, photos = [S.logoId, ...S.stops.flatMap(s => [s.photoId, s.iconId])].filter(Boolean);
   delete STORE.trips[gone];
   photos.forEach(dropPhoto);
   switchTrip(Object.keys(STORE.trips)[0]);
@@ -2980,7 +3128,7 @@ async function unpackLink(str) {
 }
 function shareable(trip) {
   const t = JSON.parse(JSON.stringify(trip));
-  t.musicId = null; t.musicName = "";
+  t.musicId = null; t.musicName = ""; t.logoId = null;
   for (const s of t.stops) {
     delete s.photoId; delete s.iconId; delete s.iconFit;
     if (s.mode === "custom") s.mode = "car";
@@ -3001,7 +3149,7 @@ document.getElementById("trip-share").addEventListener("click", async () => {
   if (typeof CompressionStream === "undefined") return setStatus("This browser can't make share links. Try a recent Chrome, Edge, Safari or Firefox.", true);
   const link = location.origin + location.pathname + "#trip=" + await packLink(shareable(S));
   shareOut.hidden = false; shareOut.value = link;
-  const left = S.stops.some(s => s.photoId || s.iconId) || S.musicId ? " Photos and music stay on this computer; use Back up all trips to move those." : "";
+  const left = S.stops.some(s => s.photoId || s.iconId) || S.musicId || S.logoId ? " Photos, music and your logo stay on this computer; use Back up all trips to move those." : "";
   try {
     await navigator.clipboard.writeText(link);
     setStatus(`Share link copied (${(link.length / 1000).toFixed(1)}k characters).` + left);
@@ -3032,6 +3180,7 @@ document.getElementById("backup-btn").addEventListener("click", async () => {
   const ids = new Set();
   for (const tr of Object.values(STORE.trips)) {
     if (tr.musicId) ids.add(tr.musicId);
+    if (tr.logoId) ids.add(tr.logoId);
     for (const s of tr.stops) { if (s.photoId) ids.add(s.photoId); if (s.iconId) ids.add(s.iconId); }
   }
   const blobs = {};
