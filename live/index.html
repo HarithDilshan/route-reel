@@ -326,6 +326,14 @@ body.presenting .stage { z-index: 1000; }
       <h2 id="look-h">Look</h2>
       <div class="field"><span class="label">Map style</span><div class="styles" id="styles"></div></div>
       <div class="field"><span class="label">Route color</span><div class="colors" id="colors"></div></div>
+      <div class="field"><span class="label">Map detail</span>
+        <div class="seg" id="detail-seg">
+          <button type="button" data-v="simple">Simple</button>
+          <button type="button" data-v="standard">Standard</button>
+          <button type="button" data-v="rich">Rich</button>
+        </div>
+        <p class="hint">Rich shows shops, restaurants, sights, street names and buildings, and the camera moves in to street level at stops with a card or caption.</p>
+      </div>
       <div class="field"><span class="label">Distance units</span>
         <div class="seg" id="units-seg">
           <button type="button" data-v="km">Kilometres and metres</button>
@@ -585,6 +593,8 @@ const MAPS = {
             river: "rgba(120,180,235,.55)", country: "rgba(255,255,255,.78)", townDot: "#FFFFFF", townText: "rgba(255,255,255,.95)", townHalo: "rgba(0,0,0,.6)", cardBg: "#111418", cardFg: "#FFFFFF", cardMuted: "#B8C0CC", road: "rgba(255,255,255,.32)", roadMajor: "rgba(255,226,150,.8)", rail: "rgba(255,255,255,.85)" },
   atlas:  { name: "Streets", style: "liberty", ocean: "#CFE2E6", land: "#F7F4EE", visited: "#EADDC3", border: "#C6BDAB", grat: "rgba(30,70,85,.09)", route: "#E2482D", casing: "rgba(255,255,255,.95)", labelBg: "#16232A", labelFg: "#FFFFFF", text: "#16232A", chipBg: "rgba(255,255,255,.9)",
             river: "#9CC6D0", country: "rgba(60,72,78,.55)", townDot: "#5B6870", townText: "rgba(30,40,46,.82)", townHalo: "rgba(247,244,238,.9)", cardBg: "#FFFFFF", cardFg: "#16232A", cardMuted: "#5B6870", road: "#E2D8C4", roadMajor: "#D49A55", rail: "#6E6A62" },
+  classic: { name: "Classic", style: "classic", ocean: "#9CC0F9", land: "#F1F3F4", visited: "#E4E8DA", border: "#BDC1C6", grat: "rgba(60,64,67,.07)", route: "#1A73E8", casing: "#FFFFFF", labelBg: "#202124", labelFg: "#FFFFFF", text: "#202124", chipBg: "rgba(255,255,255,.92)",
+            river: "#9CC0F9", country: "rgba(60,64,67,.5)", townDot: "#5F6368", townText: "rgba(32,33,36,.85)", townHalo: "rgba(255,255,255,.92)", cardBg: "#FFFFFF", cardFg: "#202124", cardMuted: "#5F6368", road: "#FFFFFF", roadMajor: "#F6C445", rail: "#80868B" },
   night:  { name: "Night", style: "fiord", ocean: "#0A1420", land: "#1B2937", visited: "#2A4157", border: "#35506A", grat: "rgba(140,180,220,.07)", route: "#FFB648", casing: "rgba(8,16,26,.95)", labelBg: "#FFB648", labelFg: "#1A1206", text: "#F3F6FA", chipBg: "rgba(8,16,26,.78)",
             river: "#1D3A55", country: "rgba(170,195,220,.45)", townDot: "#8FA6BC", townText: "rgba(215,228,240,.8)", townHalo: "rgba(27,41,55,.9)", cardBg: "#101C29", cardFg: "#F3F6FA", cardMuted: "#9DB0C3", road: "#2C3D4F", roadMajor: "#9A7440", rail: "#7E93A8" },
   lagoon: { name: "Bright", style: "bright", ocean: "#8FD3D0", land: "#FFFDF6", visited: "#FFE3A3", border: "#B4D6CB", grat: "rgba(0,60,70,.08)", route: "#1E3FA8", casing: "#FFFFFF", labelBg: "#1E3FA8", labelFg: "#FFFFFF", text: "#0F2A3A", chipBg: "rgba(255,255,255,.9)",
@@ -610,7 +620,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false, light: true, elev: true, logoId: null, handle: "", corner: "tr", endCard: false, endText: "", units: "km", sfxVol: 0.8 };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false, light: true, elev: true, logoId: null, handle: "", corner: "tr", endCard: false, endText: "", units: "km", sfxVol: 0.8, detail: "rich" };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -886,6 +896,47 @@ const proj = (cam, p) => {
   return projFlat(cam, p);
 };
 const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+// camera moves: a gentle S-curve (zero speed and zero acceleration at both ends, so moves never jolt)
+const easeCam = t => t * t * t * (t * (6 * t - 15) + 10);
+// vehicles: speed up, cruise at a steady pace, slow down to arrive (like a real trip, instead of rushing through the middle)
+function cruise(t, a = 0.2) {
+  t = clamp01(t);
+  const up = x => { const u = x / a; return a * (u * u * u - u * u * u * u / 2); };
+  const area = 1 - a;
+  if (t < a) return up(t) / area;
+  if (t > 1 - a) return 1 - up(1 - t) / area;
+  return (a / 2 + (t - a)) / area;
+}
+const legP = (L, t) => cruise((t - L.td0) / (L.td1 - L.td0));
+// fly between two views along a zoom-out arc (van Wijk & Nuij, as map apps do): long hops rise up, cross, and come back
+// down, so the ground never streaks past. Short or same-zoom moves stay close to a straight glide.
+const FLY_RHO = 1.42;
+function flyPlan(a, b) {
+  const span = Math.max(W, H), w0 = span / a.s, w1 = span / b.s;
+  const u1 = Math.hypot(b.cx - a.cx, b.cy - a.cy);
+  if (!(u1 > 1e-9) || u1 < Math.min(w0, w1) * 0.02) return null;
+  const r2 = FLY_RHO * FLY_RHO, r4 = r2 * r2;
+  const r = i => { const bb = (w1 * w1 - w0 * w0 + (i ? -1 : 1) * r4 * u1 * u1) / (2 * (i ? w1 : w0) * r2 * u1); return Math.log(Math.sqrt(bb * bb + 1) - bb); };
+  const r0 = r(0), r1 = r(1), S = (r1 - r0) / FLY_RHO;
+  if (!isFinite(S) || S <= 0) return null;
+  return { w0, u1, r0, S, span };
+}
+function flyCam(a, b, t) {
+  const f = flyPlan(a, b);
+  if (!f) return lerpCam(a, b, t);
+  const { w0, u1, r0, S, span } = f, sx = t * S, r2 = FLY_RHO * FLY_RHO;
+  const w = w0 * Math.cosh(r0) / Math.cosh(FLY_RHO * sx + r0);
+  const u = w0 * (Math.cosh(r0) * Math.tanh(FLY_RHO * sx + r0) - Math.sinh(r0)) / r2 / u1;
+  const c = lerpCam(a, b, t), k = t >= 1 ? 1 : t <= 0 ? 0 : u;
+  return { ...c, cx: a.cx + (b.cx - a.cx) * k, cy: a.cy + (b.cy - a.cy) * k, s: t >= 1 ? b.s : t <= 0 ? a.s : span / w };
+}
+// seconds for a camera move: longer hops get a little more time, so the arc doesn't feel rushed
+function moveTime(a, b, min, max) {
+  const f = flyPlan(a, b);
+  const zoom = Math.abs(Math.log2(b.s / a.s));
+  const len = f ? f.S : zoom * 0.7;
+  return Math.max(min, Math.min(max, min + len * 0.22));
+}
 const easeOutBack = t => { const c = 1.6; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); };
 const clamp01 = t => Math.max(0, Math.min(1, t));
 
@@ -930,7 +981,7 @@ function buildTimeline() {
     const rideS = ride && !AIR.has(mode) ? rideScale(km, (st[i - 1].lat + st[i].lat) / 2) : 0;
     const camTo = rideS ? { cx: mx(st[i].lon), cy: my(st[i].lat), s: rideS } : follow ? tilted(fitCam(fitPts), PITCH.fit) : whole;
     const camStart = rideS ? { cx: mx(st[i - 1].lon), cy: my(st[i - 1].lat), s: rideS } : camTo;
-    const moveDur = rideS ? 1.0 : follow && i > 1 ? 0.8 : 0;
+    const moveDur = rideS ? moveTime(prevCam, camStart, 1.0, 2.0) : follow && i > 1 ? moveTime(prevCam, camTo, 0.8, 1.8) : 0;
     const leg = { i, a: st[i - 1], b: st[i], mode, route, shift, camFrom: prevCam, camTo, camStart, rideS, t0: t, td0: t + moveDur, td1: t + moveDur + S.speed * (rideS ? 1.6 : 1), km, cumBefore: cum };
     if (rideS && is3D()) {
       // in 3D the ride-along camera sits behind the vehicle, facing the way it travels
@@ -948,9 +999,18 @@ function buildTimeline() {
     appear.push(leg.td1);
     legs.push(leg);
     cum += km;
-    t = leg.t1; prevCam = leg.camTo;
+    // while a stop's card or caption shows, the camera keeps easing in around it; with rich detail it goes down to
+    // street level, where shops, sights, street names and buildings show
+    const dwell = leg.t1 - leg.td1, push = follow && dwell > 0.6 ? Math.min(1, dwell / 2.5) : 0;
+    leg.settleFrom = rideS ? rideCam(leg, 1) : camTo;
+    leg.pin = { cx: mx(st[i].lon), cy: my(st[i].lat) };
+    let f = 1 + (rideS ? 0.45 : 0.3) * push;
+    if (push && (S.detail || "rich") === "rich" && dwell >= 1.5) f = Math.max(f, Math.min(10, streetScale() / leg.settleFrom.s));
+    leg.zoomIn = f; leg.keep = push ? 0.7 : 1;
+    leg.camEnd = settleCam(leg, 1);
+    t = leg.t1; prevCam = leg.camEnd;
   }
-  const outroMove = follow && n > 1 ? 1.2 : 0;
+  const outroMove = follow && n > 1 ? moveTime(prevCam, whole, 1.2, 2.2) : 0;
   const outro = { t0: t, t1: t + outroMove, camFrom: prevCam };
   const endT = t + outroMove + 1.2;   // the end card fades in as the camera settles on the whole trip
   const total = n ? t + outroMove + 1.8 + (S.endCard ? END_DUR : 0) : 0;
@@ -1123,22 +1183,29 @@ function drawElev(L, prof, k, p, th) {
   ctx.lineWidth = 4 * U; ctx.stroke();
   ctx.restore();
 }
+// after arriving: zoom in around the stop, so it stays put on screen (drifting a little toward the middle) as the map grows
+const streetScale = () => Math.pow(2, 15.2) * 512 * MAP_RATIO / (2 * Math.PI);
+function settleCam(L, u) {
+  const a = L.settleFrom, f = Math.pow(L.zoomIn, u), k = 1 + (L.keep - 1) * u, b = L.pin;
+  return { ...a, cx: b.cx + (a.cx - b.cx) * k / f, cy: b.cy + (a.cy - b.cy) * k / f, s: a.s * f };
+}
+const settle = (L, t) => settleCam(L, easeCam(clamp01((t - L.td1) / (L.t1 - L.td1))));
 function camAt(t) {
   if (!TL.legs.length) return TL.whole;
   if (t < TL.legs[0].t0) return TL.introCam;
   for (const L of TL.legs) {
     if (t < L.t1) {
       if (L.rideS) {
-        if (t < L.td0) return lerpCam(L.camFrom, L.camStart, ease(clamp01((t - L.t0) / (L.td0 - L.t0))));
-        if (t < L.td1) return rideCam(L, ease(clamp01((t - L.td0) / (L.td1 - L.td0))));
-        return L.camTo;
+        if (t < L.td0) return flyCam(L.camFrom, L.camStart, easeCam(clamp01((t - L.t0) / (L.td0 - L.t0))));
+        if (t < L.td1) return rideCam(L, legP(L, t));
+        return settle(L, t);
       }
-      return t < L.td0 ? lerpCam(L.camFrom, L.camTo, ease(clamp01((t - L.t0) / (L.td0 - L.t0)))) : L.camTo;
+      return t < L.td0 ? flyCam(L.camFrom, L.camTo, easeCam(clamp01((t - L.t0) / (L.td0 - L.t0)))) : t < L.td1 ? L.camTo : settle(L, t);
     }
   }
   const o = TL.outro;
   if (o.t1 <= o.t0) return TL.whole;
-  return lerpCam(o.camFrom, TL.whole, ease(clamp01((t - o.t0) / (o.t1 - o.t0))));
+  return flyCam(o.camFrom, TL.whole, easeCam(clamp01((t - o.t0) / (o.t1 - o.t0))));
 }
 
 // ride-along helpers
@@ -1236,8 +1303,48 @@ async function styleFor(name) {
       ...keep] };
     st.sources = { ...lib.sources, s2: { type: "raster", tileSize: 256, maxzoom: 13,
       tiles: ["https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg"] } };
-  } else st = await getJSON(OFM + name);
+  } else if (name === "classic") st = classicStyle(await getJSON(OFM + "liberty"));
+  else st = await getJSON(OFM + name);
   STYLE_CACHE.set(name, st);
+  return st;
+}
+// the street style recoloured into a familiar road-map palette
+function classicStyle(lib) {
+  const st = JSON.parse(JSON.stringify(lib));
+  const C = { land: "#F1F3F4", water: "#9CC0F9", park: "#C3ECB2", wood: "#B4E2A0", sand: "#F6EBCB", ice: "#FFFFFF", urban: "#E8EAED",
+    hospital: "#F8DEDB", school: "#ECE6F5", building: "#E3E5E8", buildingLine: "#D3D6DA", road: "#FFFFFF", casing: "#D2D5D9",
+    major: "#FFFFFF", majorCasing: "#C9CDD2", motorway: "#FDE293", motorwayCasing: "#E9B949", rail: "#9AA0A6", boundary: "#9AA0A6",
+    label: "#3C4043", labelHalo: "#FFFFFF", waterLabel: "#2F5B9A" };
+  const set = (l, k, v) => { l.paint = l.paint || {}; l.paint[k] = v; };
+  for (const l of st.layers) {
+    const id = l.id, sl = l["source-layer"] || "";
+    if (l.type === "background") set(l, "background-color", C.land);
+    else if (id === "natural_earth") set(l, "raster-opacity", 0.35);
+    else if (sl === "water" && l.type === "fill") { set(l, "fill-color", C.water); delete l.paint["fill-pattern"]; }
+    else if (sl === "waterway" && l.type === "line") set(l, "line-color", C.water);
+    else if (id === "park" || id === "landcover_grass" || id === "landuse_pitch" || id === "landuse_cemetery") { set(l, "fill-color", C.park); set(l, "fill-opacity", 1); delete l.paint["fill-pattern"]; }
+    else if (id === "park_outline") set(l, "line-opacity", 0);
+    else if (id === "landcover_wood") { set(l, "fill-color", C.wood); set(l, "fill-opacity", 0.9); delete l.paint["fill-pattern"]; }
+    else if (id === "landcover_wetland") { set(l, "fill-color", C.wood); set(l, "fill-opacity", 0.5); delete l.paint["fill-pattern"]; }
+    else if (id === "landcover_sand") set(l, "fill-color", C.sand);
+    else if (id === "landcover_ice") set(l, "fill-color", C.ice);
+    else if (id === "landuse_residential") { set(l, "fill-color", C.urban); set(l, "fill-opacity", 0.7); }
+    else if (id === "landuse_hospital") set(l, "fill-color", C.hospital);
+    else if (id === "landuse_school") set(l, "fill-color", C.school);
+    else if (id === "building") { set(l, "fill-color", C.building); set(l, "fill-outline-color", C.buildingLine); }
+    else if (id === "building-3d") set(l, "fill-extrusion-color", C.building);
+    else if (sl === "transportation" && l.type === "line") {
+      const casing = /casing/.test(id), rail = /rail/.test(id);
+      if (rail) { if (!/hatching/.test(id)) set(l, "line-color", C.rail); }
+      else if (/motorway/.test(id)) set(l, "line-color", casing ? C.motorwayCasing : C.motorway);
+      else if (/trunk_primary|secondary_tertiary/.test(id)) set(l, "line-color", casing ? C.majorCasing : C.major);
+      else if (/path_pedestrian/.test(id)) {}
+      else set(l, "line-color", casing ? C.casing : C.road);
+    }
+    else if (sl === "boundary") set(l, "line-color", C.boundary);
+    else if (l.type === "symbol" && (sl === "place" || sl === "transportation_name")) { set(l, "text-color", C.label); set(l, "text-halo-color", C.labelHalo); }
+    else if (l.type === "symbol" && (sl === "water_name" || sl === "waterway")) { set(l, "text-color", C.waterLabel); set(l, "text-halo-color", "rgba(255,255,255,.7)"); }
+  }
   return st;
 }
 function initMap() {
@@ -1265,15 +1372,17 @@ async function setMapStyle() {
   catch (e) { setStatus("The street map didn't load. Check your connection and reload.", true); }
 }
 // hill shading, visited countries and the detail switches, added on top of whichever style is loaded
+let BASEZ = new Map();
 function decorateMap() {
   if (!map || !mapReady) return;
   const layers = map.getStyle().layers;
+  BASEZ = new Map(layers.map(l => [l.id, [l.minzoom || 0, l.maxzoom == null ? 24 : l.maxzoom]]));
   // shade the land only: hills go under the water fill, so the sea floor doesn't draw rings offshore
   const firstAbove = (layers.find(l => /^(water|transportation|building)$/.test(l["source-layer"] || "") || l.type === "symbol") || {}).id;
   if (!map.getSource("dem")) map.addSource("dem", { type: "raster-dem", encoding: "terrarium", tileSize: 256, maxzoom: 14,
     tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"] });
   if (!map.getLayer("hills")) map.addLayer({ id: "hills", type: "hillshade", source: "dem",
-    paint: { "hillshade-exaggeration": 0.45, "hillshade-shadow-color": "rgba(40,30,20,0.55)", "hillshade-highlight-color": "rgba(255,255,255,0.25)" } }, firstAbove);
+    paint: { "hillshade-exaggeration": ["interpolate", ["linear"], ["zoom"], 10, 0.45, 13, 0.3, 15.5, 0.12], "hillshade-shadow-color": "rgba(40,30,20,0.55)", "hillshade-highlight-color": "rgba(255,255,255,0.25)" } }, firstAbove);
   if (!map.getSource("visited")) map.addSource("visited", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
   if (!map.getLayer("visited")) map.addLayer({ id: "visited", type: "fill", source: "visited", paint: { "fill-color": "#FFC94A", "fill-opacity": 0.18 } }, "hills");
   // English place names (local script only when there is no English or Latin name)
@@ -1298,6 +1407,22 @@ function applyMapToggles() {
     else if (/transportation/.test(sl)) on = /rail|transit/.test(id) ? S.rails : S.roads;
     else if (sl === "waterway" || sl === "water_name") on = S.water;
     else if (sl === "place") on = /country|continent/.test(id) ? S.countries : S.towns;
+    // detail level: Simple hides places, buildings and street names; Rich brings them in from further out
+    const det = S.detail || "rich", base = BASEZ.get(id);
+    const isPoi = sl === "poi" || sl === "aerodrome_label", isBld = sl === "building", isName = sl === "transportation_name" && l.type === "symbol";
+    if (det === "simple" && (isPoi && sl === "poi" || isBld || isName && !/shield/.test(id))) on = false;
+    if (base && (isPoi || isBld || isName)) {
+      let lo = base[0];
+      if (det === "rich") {
+        if (isPoi) lo = sl === "aerodrome_label" ? Math.min(lo, 8) : Math.max(12.5, lo - 2);
+        else if (isBld) lo = Math.max(12, lo - 1.2);
+        else if (isName && !/shield/.test(id)) lo = Math.max(9.5, lo - 1.6);
+      }
+      // the flat building fill hands over to the 3D one; keep them meeting at the same zoom
+      const hi = isBld && l.type === "fill" && base[1] < 24 && det === "rich" ? Math.max(lo + 0.5, base[1] - 1.2) : base[1];
+      const cur = [map.getLayer(id).minzoom || 0, map.getLayer(id).maxzoom == null ? 24 : map.getLayer(id).maxzoom];
+      if (cur[0] !== lo || cur[1] !== hi) try { map.setLayerZoomRange(id, lo, hi); } catch (e) {}
+    }
     if (on !== null && map.getLayoutProperty(id, "visibility") !== vis(on)) map.setLayoutProperty(id, "visibility", vis(on));
   }
   const key = [...visitedIds].join(",") + "|" + !!world.hi;
@@ -1317,7 +1442,7 @@ function drawBaseMap(cam, th) {
   ctx.fillStyle = th.ocean; ctx.fillRect(0, 0, W, H);
   if (!map) return;
   setMapStyle();
-  const tk = [S.terrain, S.visited, S.rails, S.roads, S.water, S.countries, S.towns, [...visitedIds].join(","), !!world.hi, mapStyleKey, S.view].join("|");
+  const tk = [S.terrain, S.visited, S.rails, S.roads, S.water, S.countries, S.towns, [...visitedIds].join(","), !!world.hi, mapStyleKey, S.view, S.detail].join("|");
   if (tk !== toggleKey && mapReady) { toggleKey = tk; applyMapToggles(); }
   const v = camToMap(cam);
   map.jumpTo({ center: v.center, zoom: Math.max(0, Math.min(19, v.zoom)), bearing: v.bearing, pitch: v.pitch });
@@ -2039,7 +2164,7 @@ function drawChips(t, th, distNow) {
 }
 // ---------- globe intro ----------
 const GLOBE_T = 3.8, GLOBE_FADE = 0.6;
-const SPACE = { satellite: "#02050A", atlas: "#13212A", night: "#03070C", lagoon: "#0E2733", ink: "#000000", desert: "#1B3540" };
+const SPACE = { satellite: "#02050A", atlas: "#13212A", classic: "#0E1B2B", night: "#03070C", lagoon: "#0E2733", ink: "#000000", desert: "#1B3540" };
 const gcan = document.createElement("canvas");
 const gctx = gcan.getContext("2d");
 function drawGlobe(t, th) {
@@ -2229,7 +2354,7 @@ function draw(t) {
   for (const L of TL.legs) {
     if (t >= L.td1) { strokeLeg(pathUpTo(L, cam, 1).pts, L.mode, th); dist += L.km; }
     else if (t > L.td0) {
-      const p = ease(clamp01((t - L.td0) / (L.td1 - L.td0)));
+      const p = legP(L, t);
       const r = pathUpTo(L, cam, p);
       strokeLeg(r.pts, L.mode, th);
       dist += L.km * p; active = { L, r };
@@ -2284,7 +2409,7 @@ function draw(t) {
     const end = TL.cards.some(cd => cd.i === L.i) || (TL.caps || []).some(cp => cp.i === L.i) ? L.td1 + 0.3 : L.td1 + 0.9;
     if (t < L.t0 || t > end) continue;
     const prof = elevFor(L);
-    if (prof) drawElev(L, prof, Math.min((t - L.t0) / 0.35, (end - t) / 0.35), ease(clamp01((t - L.td0) / (L.td1 - L.td0))), th);
+    if (prof) drawElev(L, prof, Math.min((t - L.t0) / 0.35, (end - t) / 0.35), legP(L, t), th);
   }
   CARD_TOP = Infinity; CARD_SIDE = "";
   for (const cd of TL.cards) {
@@ -3384,6 +3509,7 @@ holdEl.value = S.hold;
 holdEl.addEventListener("input", () => { S.hold = +holdEl.value; holdOut.textContent = `${S.hold.toFixed(1)} s`; routeChanged(); });
 document.querySelectorAll("#format-seg button").forEach(b => b.addEventListener("click", () => { S.format = b.dataset.v; setFormat(); syncControls(); routeChanged(); }));
 document.querySelectorAll("#camera-seg button").forEach(b => b.addEventListener("click", () => { S.camera = b.dataset.v; syncControls(); routeChanged(); }));
+document.querySelectorAll("#detail-seg button").forEach(b => b.addEventListener("click", () => { S.detail = b.dataset.v; syncControls(); persist(); requestDraw(); }));
 document.querySelectorAll("#units-seg button").forEach(b => b.addEventListener("click", () => { S.units = b.dataset.v; syncControls(); routeChanged(); }));
 document.querySelectorAll("#zoom-seg button").forEach(b => b.addEventListener("click", () => { S.zoom = b.dataset.v; syncControls(); routeChanged(); }));
 document.querySelectorAll("#view-seg button").forEach(b => b.addEventListener("click", () => { S.view = b.dataset.v; syncControls(); routeChanged(); }));
@@ -3403,6 +3529,7 @@ function syncControls() {
   document.querySelectorAll("#fps-seg button").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.v === (+S.fps || 30))));
   document.querySelectorAll("#length-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.length || "full"))));
   document.querySelectorAll("#units-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.units || "km"))));
+  document.querySelectorAll("#detail-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.detail || "rich"))));
   speedOut.textContent = `${(+S.speed).toFixed(1)} s`;
   holdOut.textContent = `${(+S.hold).toFixed(1)} s`;
 }
@@ -3678,11 +3805,16 @@ const browserSave = { save: async ({ filename, data }) => {
 } };
 const downloadsP = (window.claude && typeof window.claude.use === "function") ? window.claude.use("downloads").catch(() => browserSave) : Promise.resolve(browserSave);
 const exportFps = () => (+S.fps === 60 ? 60 : 30);
-const exportBitrate = () => (W * H > 4e6 ? 40e6 : 10e6) * (exportFps() === 60 ? 1.5 : 1);
+// map text and thin roads need plenty of bits: ~20 Mbps for 1080p at 30 fps, 30 at 60 fps, up to 80 for 4K
+const exportBitrate = () => Math.min(80e6, W * H * 30 * 0.32 * (exportFps() === 60 ? 1.5 : 1));
+// ask for quality over speed and a variable bitrate (busy frames get more bits) when the browser allows it
+let ENC_EXTRA = {};
 async function pickCodec() {
   if (typeof VideoEncoder === "undefined" || typeof Mp4Muxer === "undefined") return null;
-  for (const codec of ["avc1.640034", "avc1.640033", "avc1.64002a", "avc1.640028", "avc1.4d0028", "avc1.42003e"]) {
-    try { const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: exportBitrate(), framerate: exportFps() }); if (r.supported) return codec; } catch (e) {}
+  for (const extra of [{ bitrateMode: "variable", latencyMode: "quality" }, { latencyMode: "quality" }, {}]) {
+    for (const codec of ["avc1.640034", "avc1.640033", "avc1.64002a", "avc1.640028", "avc1.4d0028", "avc1.42003e"]) {
+      try { const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate: exportBitrate(), framerate: exportFps(), ...extra }); if (r.supported) { ENC_EXTRA = extra; return codec; } } catch (e) {}
+    }
   }
   return null;
 }
@@ -3702,7 +3834,7 @@ async function renderMp4(codec) {
     ...(sound ? { audio: { codec: ac.mux, numberOfChannels: 2, sampleRate: 48000 } } : {}), fastStart: "in-memory" });
   let fail = null;
   const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: e => { fail = e; } });
-  enc.configure({ codec, width: W, height: H, bitrate: exportBitrate(), framerate: fps });
+  enc.configure({ codec, width: W, height: H, bitrate: exportBitrate(), framerate: fps, ...ENC_EXTRA });
   for (let f = 0; f < n; f++) {
     if (fail) throw fail;
     const t = Math.max(0, Math.min(TL.total, (f / fps - lead) * k));
