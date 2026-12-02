@@ -165,6 +165,8 @@ button { cursor: pointer; }
 .frame { position: relative; width: 100%; margin: 0 auto; border-radius: 10px; overflow: hidden; background: #000; max-width: 100%; }
 .frame canvas { display: block; width: 100%; height: 100%; object-fit: contain; cursor: crosshair; }
 .frame.playing canvas { cursor: default; }
+.music-row { display: flex; gap: 8px; align-items: center; }
+.music-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
 .basemap { position: fixed; left: 0; top: 0; opacity: 0; pointer-events: none; z-index: -1; }
 .frame:fullscreen { border-radius: 0; width: 100vw; height: 100vh; max-width: none; aspect-ratio: auto !important; }
 .frame .countdown { position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--display); font-size: clamp(60px, 14vw, 180px); font-weight: 800; color: #fff; text-shadow: 0 4px 30px rgba(0, 0, 0, 0.5); pointer-events: none; }
@@ -303,6 +305,19 @@ button { cursor: pointer; }
         <label class="label" for="hold">Seconds on each stop card</label>
         <div class="range-row"><input type="range" id="hold" min="1" max="5" step="0.5"><output id="hold-out" for="hold"></output></div>
       </div>
+      <div class="field"><span class="label">Music</span>
+        <div class="music-row">
+          <button class="ghost" id="music-btn" type="button">Add music</button>
+          <span class="music-name" id="music-name">No track</span>
+          <button class="ghost" id="music-del" type="button" hidden>Remove</button>
+        </div>
+        <input type="file" id="music-file" accept="audio/*" hidden>
+      </div>
+      <div class="field">
+        <label class="label" for="music-vol">Music volume</label>
+        <div class="range-row"><input type="range" id="music-vol" min="0" max="1" step="0.05"><output id="music-vol-out" for="music-vol"></output></div>
+      </div>
+      <label class="toggle"><input type="checkbox" id="opt-sfx" checked> Travel sounds (plane whoosh, train horn, engine, arrival chime)</label>
     </section>
   </aside>
 
@@ -436,7 +451,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat" };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "" };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -1722,6 +1737,183 @@ async function preloadMap() {
   setStatus("");
 }
 
+// ---------- music and travel sounds ----------
+// One scheduler feeds both the live preview (AudioContext) and the export (OfflineAudioContext),
+// so what you hear while previewing is what ends up in the MP4.
+const AUDIO = { ctx: null, buf: null, bufId: null, live: null, musicGain: null };
+const actx = () => AUDIO.ctx || (AUDIO.ctx = new (window.AudioContext || window.webkitAudioContext)());
+async function loadMusic() {
+  if (!S.musicId) { AUDIO.buf = null; AUDIO.bufId = null; renderMusic(); return; }
+  if (AUDIO.bufId === S.musicId) return;
+  try {
+    const blob = await idb("readonly", st => st.get(S.musicId));
+    if (!blob) { S.musicId = null; S.musicName = ""; renderMusic(); return; }
+    const id = S.musicId, buf = await actx().decodeAudioData(await blob.arrayBuffer());
+    if (S.musicId === id) { AUDIO.buf = buf; AUDIO.bufId = id; }
+  } catch (e) { setStatus("That music file couldn't be read. Try an MP3, M4A or WAV file.", true); }
+  renderMusic();
+}
+function dropMusic(id) {
+  if (!id || Object.values(STORE.trips).some(tr => tr.musicId === id)) return;
+  idb("readwrite", st => st.delete(id)).catch(() => {});
+}
+// what sound each leg starts with
+function legSound(mode) {
+  if (AIR.has(mode)) return "whoosh";
+  if (mode === "train") return "train";
+  if (mode === "boat" || mode === "ship") return "ship";
+  if (mode === "walk" || mode === "bike" || mode === "cablecar") return null;
+  return "engine";
+}
+function soundEvents() {
+  const ev = [];
+  if (!TL) return ev;
+  for (const L of TL.legs) {
+    const k = legSound(L.mode);
+    if (k) ev.push({ t: L.td0, k });
+    ev.push({ t: L.td1, k: "chime" });
+  }
+  return ev;
+}
+let NOISE = null;
+function noiseBuf(c) {
+  if (NOISE && NOISE.sampleRate === c.sampleRate) return NOISE;
+  const b = c.createBuffer(1, c.sampleRate * 2, c.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  return (NOISE = b);
+}
+function env(c, at, peak, a, hold, rel) {
+  const g = c.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.exponentialRampToValueAtTime(peak, at + a);
+  g.gain.setValueAtTime(peak, at + a + hold);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + a + hold + rel);
+  return g;
+}
+function tone(c, out, type, freq, at, dur) {
+  const o = c.createOscillator(); o.type = type;
+  if (Array.isArray(freq)) { o.frequency.setValueAtTime(freq[0], at); o.frequency.exponentialRampToValueAtTime(freq[1], at + dur); }
+  else o.frequency.setValueAtTime(freq, at);
+  o.connect(out); o.start(at); o.stop(at + dur + 0.05);
+}
+function playSound(c, dest, kind, at) {
+  if (kind === "chime") {
+    const g = env(c, at, 0.22, 0.01, 0.05, 1.4); g.connect(dest);
+    tone(c, g, "sine", 880, at, 1.5); tone(c, g, "sine", 1318.5, at + 0.09, 1.4);
+  } else if (kind === "whoosh") {
+    const n = c.createBufferSource(); n.buffer = noiseBuf(c);
+    const f = c.createBiquadFilter(); f.type = "bandpass"; f.Q.value = 1.2;
+    f.frequency.setValueAtTime(250, at); f.frequency.exponentialRampToValueAtTime(2600, at + 0.9); f.frequency.exponentialRampToValueAtTime(500, at + 1.8);
+    const g = env(c, at, 0.55, 0.6, 0.3, 0.9);
+    n.connect(f); f.connect(g); g.connect(dest); n.start(at); n.stop(at + 1.9);
+  } else if (kind === "train") {
+    // two blasts of a three-note horn
+    for (const [t0, len] of [[0, 0.55], [0.75, 1.0]]) {
+      const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 1700;
+      const g = env(c, at + t0, 0.09, 0.04, len, 0.25); f.connect(g); g.connect(dest);
+      for (const hz of [311, 370, 466]) tone(c, f, "sawtooth", hz, at + t0, len + 0.35);
+    }
+  } else if (kind === "ship") {
+    const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 520;
+    const g = env(c, at, 0.22, 0.15, 1.3, 0.6); f.connect(g); g.connect(dest);
+    tone(c, f, "sawtooth", 98, at, 2.1); tone(c, f, "sawtooth", 73.4, at, 2.1);
+  } else if (kind === "engine") {
+    const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 420;
+    const g = env(c, at, 0.16, 0.08, 0.7, 0.5); f.connect(g); g.connect(dest);
+    tone(c, f, "sawtooth", [55, 120], at, 1.3); tone(c, f, "square", [27.5, 60], at, 1.3);
+  }
+}
+// schedule scene time `from`..end, with scene time `from` heard at context time `at`
+function scheduleAudio(c, dest, at, from) {
+  const end = TL.total;
+  if (AUDIO.buf && S.musicId) {
+    const src = c.createBufferSource(); src.buffer = AUDIO.buf; src.loop = true;
+    const g = c.createGain(), vol = S.musicVol == null ? 0.8 : +S.musicVol;
+    g.gain.setValueAtTime(vol, at);
+    const fadeAt = at + Math.max(0, end - from - 2.5);
+    g.gain.setValueAtTime(vol, fadeAt); g.gain.linearRampToValueAtTime(0, at + (end - from) + 0.3);
+    src.connect(g); g.connect(dest);
+    src.start(at, from % AUDIO.buf.duration); src.stop(at + (end - from) + 0.35);
+    if (c === AUDIO.ctx) AUDIO.musicGain = g;
+  }
+  if (S.sfx !== false) {
+    const fx = c.createGain(); fx.gain.value = 0.8; fx.connect(dest);
+    for (const e of soundEvents()) if (e.t >= from - 0.05) playSound(c, fx, e.k, at + Math.max(0, e.t - from));
+  }
+}
+function startAudio(from) {
+  stopAudio();
+  if (!TL || (!S.musicId && S.sfx === false)) return;
+  try {
+    const c = actx(); if (c.state === "suspended") c.resume();
+    const bus = c.createGain(); bus.connect(c.destination);
+    AUDIO.live = bus;
+    scheduleAudio(c, bus, c.currentTime + 0.03, from);
+  } catch (e) { /* no audio in this browser */ }
+}
+function stopAudio() {
+  if (AUDIO.live) { try { AUDIO.live.disconnect(); } catch (e) {} AUDIO.live = null; AUDIO.musicGain = null; }
+}
+async function renderAudio(lead, seconds) {
+  const sr = 48000, c = new OfflineAudioContext(2, Math.ceil(seconds * sr), sr);
+  scheduleAudio(c, c.destination, lead, 0);
+  return c.startRendering();
+}
+async function pickAudioCodec() {
+  if (typeof AudioEncoder === "undefined") return null;
+  for (const [codec, mux] of [["mp4a.40.2", "aac"], ["opus", "opus"]]) {
+    try { const r = await AudioEncoder.isConfigSupported({ codec, sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 }); if (r.supported) return { codec, mux }; } catch (e) {}
+  }
+  return null;
+}
+async function encodeAudio(muxer, ac, buf) {
+  let fail = null;
+  const enc = new AudioEncoder({ output: (chunk, meta) => muxer.addAudioChunk(chunk, meta), error: e => { fail = e; } });
+  enc.configure({ codec: ac.codec, sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 });
+  const L = buf.getChannelData(0), R = buf.getChannelData(1), step = 4800;
+  for (let i = 0; i < buf.length; i += step) {
+    const n = Math.min(step, buf.length - i), data = new Float32Array(n * 2);
+    data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n);
+    const ad = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / 48000 * 1e6), data });
+    enc.encode(ad); ad.close();
+    if (fail) throw fail;
+  }
+  await enc.flush(); enc.close();
+  if (fail) throw fail;
+}
+const musicBtn = document.getElementById("music-btn"), musicFile = document.getElementById("music-file");
+const musicName = document.getElementById("music-name"), musicDel = document.getElementById("music-del");
+const musicVol = document.getElementById("music-vol"), musicVolOut = document.getElementById("music-vol-out");
+function renderMusic() {
+  const has = !!S.musicId;
+  musicName.textContent = has ? (S.musicName || "Your track") + (AUDIO.bufId === S.musicId ? "" : " (loading…)") : "No track";
+  musicName.title = has ? S.musicName : "";
+  musicBtn.textContent = has ? "Change" : "Add music";
+  musicDel.hidden = !has;
+  musicVol.value = S.musicVol == null ? 0.8 : S.musicVol;
+  musicVolOut.textContent = `${Math.round(musicVol.value * 100)}%`;
+}
+musicBtn.addEventListener("click", () => musicFile.click());
+musicFile.addEventListener("change", async () => {
+  const f = musicFile.files && musicFile.files[0]; musicFile.value = "";
+  if (!f) return;
+  pause();
+  const id = "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), old = S.musicId;
+  try { await idb("readwrite", st => st.put(f, id)); }
+  catch (e) { return setStatus("This browser couldn't store the track. Try a smaller file.", true); }
+  S.musicId = id; S.musicName = f.name.replace(/\.[^.]+$/, ""); persist();
+  dropMusic(old); renderMusic(); await loadMusic();
+  if (AUDIO.bufId === id) setStatus("Music added. Press play to hear it with the route.");
+});
+musicDel.addEventListener("click", () => {
+  pause(); const old = S.musicId; S.musicId = null; S.musicName = ""; persist();
+  dropMusic(old); AUDIO.buf = null; AUDIO.bufId = null; renderMusic();
+});
+musicVol.addEventListener("input", () => {
+  S.musicVol = +musicVol.value; musicVolOut.textContent = `${Math.round(S.musicVol * 100)}%`; persist();
+  if (AUDIO.musicGain && AUDIO.ctx) AUDIO.musicGain.gain.setTargetAtTime(S.musicVol, AUDIO.ctx.currentTime, 0.05);
+});
+
 // ---------- playback ----------
 let tNow = 0, playing = false, t0 = 0, endResolve = null, rafId = 0;
 const playBtn = document.getElementById("play-btn");
@@ -1755,10 +1947,11 @@ function play(from) {
   if (from != null) tNow = from;
   if (tNow >= TL.total - 0.01) tNow = 0;
   playing = true; t0 = performance.now() - tNow * 1000;
+  startAudio(tNow);
   cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop);
   syncTransport();
 }
-function pause() { playing = false; cancelAnimationFrame(rafId); syncTransport(); }
+function pause() { playing = false; cancelAnimationFrame(rafId); stopAudio(); syncTransport(); }
 function playOnce() { return new Promise(res => { endResolve = res; play(0); }); }
 let drawQueued = false;
 function requestDraw() {
@@ -2083,7 +2276,7 @@ ROUTE_COLORS.forEach(c => {
 const titleIn = document.getElementById("title-in");
 titleIn.value = S.title || "";
 titleIn.addEventListener("input", () => { S.title = titleIn.value; persist(); requestDraw(); });
-[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"]].forEach(([id, key]) => {
+[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"]].forEach(([id, key]) => {
   const el = document.getElementById(id); el.checked = !!S[key];
   el.addEventListener("change", () => {
     S[key] = el.checked; baseKey = "";
@@ -2115,7 +2308,7 @@ function syncControls() {
 const tripSel = document.getElementById("trip-select");
 const tripName = document.getElementById("trip-name");
 const tripDel = document.getElementById("trip-del");
-const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"]];
+const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"]];
 function renderTrips() {
   const ids = Object.keys(STORE.trips);
   tripSel.innerHTML = "";
@@ -2137,7 +2330,7 @@ function switchTrip(id) {
   for (const [elId, key] of TOGGLE_IDS) document.getElementById(elId).checked = !!S[key];
   speedEl.value = S.speed; holdEl.value = S.hold;
   setFormat(); syncControls(); computeVisited(); renderTrips();
-  routeChanged(); loadPhotos();
+  routeChanged(); loadPhotos(); renderMusic(); loadMusic();
 }
 tripSel.addEventListener("change", () => switchTrip(tripSel.value));
 tripName.addEventListener("input", () => {
@@ -2213,7 +2406,14 @@ async function pickCodec() {
 // renders each frame only after its map tiles have arrived, so close-up street views stay sharp
 async function renderMp4(codec) {
   const fps = 30, lead = 0.4, tail = 0.4, n = Math.ceil((TL.total + lead + tail) * fps);
-  const muxer = new Mp4Muxer.Muxer({ target: new Mp4Muxer.ArrayBufferTarget(), video: { codec: "avc", width: W, height: H }, fastStart: "in-memory" });
+  // soundtrack first (music + travel sounds), so the file gets an audio track when there is something to hear
+  let ac = null, sound = null;
+  if ((S.musicId && AUDIO.buf) || S.sfx !== false) {
+    ac = await pickAudioCodec();
+    if (ac) { statusEl.innerHTML = '<span class="rec-dot"></span> Mixing sound…'; sound = await renderAudio(lead, n / fps); }
+  }
+  const muxer = new Mp4Muxer.Muxer({ target: new Mp4Muxer.ArrayBufferTarget(), video: { codec: "avc", width: W, height: H },
+    ...(sound ? { audio: { codec: ac.mux, numberOfChannels: 2, sampleRate: 48000 } } : {}), fastStart: "in-memory" });
   let fail = null;
   const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: e => { fail = e; } });
   enc.configure({ codec, width: W, height: H, bitrate: 10e6, framerate: fps });
@@ -2228,7 +2428,9 @@ async function renderMp4(codec) {
     while (enc.encodeQueueSize > 6) await wait(5);
     if (f % 10 === 0) { statusEl.innerHTML = `<span class="rec-dot"></span> Rendering video… ${Math.round(f / n * 100)}%`; syncTransport(); await wait(0); }
   }
-  await enc.flush(); enc.close(); muxer.finalize();
+  await enc.flush(); enc.close();
+  if (sound) await encodeAudio(muxer, ac, sound);
+  muxer.finalize();
   if (fail) throw fail;
   return new Blob([muxer.target.buffer], { type: "video/mp4" });
 }
@@ -2306,6 +2508,7 @@ renderStops();
 renderTrips();
 requestDraw();
 loadPhotos();
+renderMusic(); loadMusic();
 window.addEventListener("resize", () => requestDraw());
 })();
 </script>
