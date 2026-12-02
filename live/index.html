@@ -246,7 +246,8 @@ button { cursor: pointer; }
         <button class="ghost" id="reverse-btn" type="button">Reverse order</button>
         <button class="ghost" id="clear-btn" type="button">Clear route</button>
         <button class="ghost" id="sample-btn" type="button">Load example</button>
-        <label class="ghost file-btn" id="gpx-btn">Import GPS track<input type="file" id="gpx-file" accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml" aria-label="Import a GPX or KML track"></label>
+        <label class="ghost file-btn" id="gpx-btn">Import GPS track<input type="file" id="gpx-file" accept=".gpx,.kml,.kmz,application/gpx+xml,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz" aria-label="Import a GPX, KML or KMZ file"></label>
+        <label class="ghost file-btn" id="geo-photos-btn">Place photos by GPS<input type="file" id="geo-photos" accept="image/*,.heic,.heif" multiple aria-label="Add photos and place them on the map from their location data"></label>
       </div>
     </section>
 
@@ -264,6 +265,8 @@ button { cursor: pointer; }
         <label class="toggle"><input type="checkbox" id="opt-legicons" checked> Transport icons on finished legs</label>
         <label class="toggle"><input type="checkbox" id="opt-leginfo" checked> Leg banner (from → to, distance, travel time)</label>
         <label class="toggle"><input type="checkbox" id="opt-captions"> Subtitles from stop notes (good for Shorts and Reels)</label>
+        <label class="toggle"><input type="checkbox" id="opt-light" checked> Day and night lighting (sunset arrivals, overnight legs; set it on each leg)</label>
+        <label class="toggle"><input type="checkbox" id="opt-elev" checked> Elevation profile on hilly ground legs</label>
         <label class="toggle"><input type="checkbox" id="opt-visited" checked> Highlight visited countries</label>
       </div>
       <div class="field"><span class="label">Map detail</span>
@@ -482,7 +485,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false, light: true, elev: true };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -789,7 +792,173 @@ function buildTimeline() {
   const outroMove = follow && n > 1 ? 1.2 : 0;
   const outro = { t0: t, t1: t + outroMove, camFrom: prevCam };
   const total = n ? t + outroMove + 1.8 : 0;
-  TL = { st, whole, legs, intro, introCam, appear, outro, total, totalKm: cum, cards, caps, off };
+  TL = { st, whole, legs, intro, introCam, appear, outro, total, totalKm: cum, cards, caps, off, light: lightKeys(legs) };
+}
+// ---------- day and night lighting ----------
+// each leg picks how the map is lit: day, an evening (sunset) arrival, a night arrival, or overnight travel
+// that goes dark mid-leg and arrives at dawn. Auto treats long legs (8 h or more) as overnight.
+const LIGHTS = [["auto", "Auto"], ["day", "Day"], ["sunset", "Sunset"], ["night", "Night"], ["overnight", "Overnight"]];
+function legLight(L) {
+  const v = (S.stops[L.i] && S.stops[L.i].light) || "auto";
+  if (v !== "auto") return v;
+  return L.hours >= 8 ? "overnight" : "day";
+}
+function lightKeys(legs) {
+  const keys = [[0, 0, 0]];   // [time, sunset 0..1, night 0..1]
+  const key = (at, s, n) => keys.push([Math.max(at, keys[keys.length - 1][0]), s, n]);
+  let cur = [0, 0];
+  for (const L of legs) {
+    const kind = L.light = legLight(L), d = L.td1 - L.td0, at = f => L.td0 + d * f;
+    key(L.t0, ...cur);
+    if (kind === "overnight") { key(at(0.3), 0.25, 1); key(at(0.7), 0, 1); key(L.td1, 0.55, 0.1); key(Math.min(L.t1, L.td1 + 1.2), 0, 0); cur = [0, 0]; }
+    else if (kind === "night") { key(at(0.5), 0.7, 0.25); key(L.td1, 0.15, 1); cur = [0.15, 1]; }
+    else if (kind === "sunset") { key(L.td1, 1, 0); cur = [1, 0]; }
+    else { key(at(0.5), 0, 0); cur = [0, 0]; }
+  }
+  return keys;
+}
+function lightAt(t) {
+  const K = TL.light;
+  if (!K || S.light === false) return [0, 0];
+  for (let j = 1; j < K.length; j++) {
+    if (t < K[j][0]) {
+      const a = K[j - 1], b = K[j], f = b[0] > a[0] ? (t - a[0]) / (b[0] - a[0]) : 1, e = f * f * (3 - 2 * f);
+      return [a[1] + (b[1] - a[1]) * e, a[2] + (b[2] - a[2]) * e];
+    }
+  }
+  const z = K[K.length - 1]; return [z[1], z[2]];
+}
+// tints the map only; routes, pins and labels are drawn on top so they stay bright
+function applyLight(sun, night) {
+  if (sun < 0.01 && night < 0.01) return;
+  ctx.save();
+  ctx.globalCompositeOperation = "multiply";
+  const ch = (warm, dark) => Math.round(255 * (1 - (1 - warm / 255) * sun * 0.8) * (1 - (1 - dark / 255) * night * 0.82));
+  ctx.fillStyle = `rgb(${ch(255, 52)},${ch(196, 66)},${ch(140, 128)})`;
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "source-over";
+  if (sun > 0.01) {
+    // low sun: a warm glow over the top of the frame
+    const g = ctx.createLinearGradient(0, 0, 0, H * 0.75);
+    g.addColorStop(0, `rgba(255,128,72,${0.32 * sun})`); g.addColorStop(0.5, `rgba(255,170,110,${0.12 * sun})`); g.addColorStop(1, "rgba(255,170,110,0)");
+    ctx.globalCompositeOperation = "screen"; ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = "source-over";
+  }
+  if (night > 0.01) {
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.hypot(W, H) * 0.6);
+    g.addColorStop(0, "rgba(4,8,24,0)"); g.addColorStop(1, `rgba(4,8,24,${0.5 * night})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  ctx.restore();
+}
+
+// ---------- elevation profile ----------
+// heights come from the same open terrain tiles as the hill shading (AWS terrarium)
+const DEM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/";
+const DEM_TILES = new Map();
+function demTile(z, x, y) {
+  const key = `${z}/${x}/${y}`;
+  let p = DEM_TILES.get(key);
+  if (!p) {
+    p = fetch(DEM_URL + key + ".png").then(r => r.ok ? r.blob() : Promise.reject(r.status)).then(b => createImageBitmap(b)).then(bm => {
+      const c = document.createElement("canvas"); c.width = c.height = 256;
+      const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(bm, 0, 0);
+      return g.getImageData(0, 0, 256, 256).data;
+    }).catch(() => null);
+    DEM_TILES.set(key, p);
+  }
+  return p;
+}
+function routeLL(R, d) {
+  const { pts, cum } = R, n = cum.length;
+  d = Math.max(0, Math.min(cum[n - 1], d));
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid; }
+  const f = clamp01((d - cum[lo]) / (cum[hi] - cum[lo] || 1));
+  return [pts[2 * lo] + (pts[2 * hi] - pts[2 * lo]) * f, pts[2 * lo + 1] + (pts[2 * hi + 1] - pts[2 * lo + 1]) * f];
+}
+async function sampleElev(R) {
+  const total = R.cum[R.cum.length - 1], N = 160;
+  const z = total < 40 ? 12 : total < 150 ? 11 : total < 600 ? 10 : 9, n = 2 ** z;
+  const spots = [];
+  for (let k = 0; k < N; k++) {
+    const [lon, lat] = routeLL(R, total * k / (N - 1));
+    const x = (lon + 180) / 360 * n * 256, y = (1 - Math.log(Math.tan(Math.PI / 4 + lat * RAD / 2)) / Math.PI) / 2 * n * 256;
+    spots.push([Math.floor(x / 256), Math.floor(y / 256), Math.floor(x) & 255, Math.floor(y) & 255]);
+  }
+  const need = [...new Set(spots.map(s => `${s[0]}_${s[1]}`))];
+  if (need.length > 120) return { e: null };
+  const tiles = new Map();
+  await Promise.all(need.map(async k => { const [x, y] = k.split("_").map(Number); tiles.set(k, await demTile(z, ((x % n) + n) % n, y)); }));
+  const e = new Float32Array(N);
+  for (let k = 0; k < N; k++) {
+    const s = spots[k], d = tiles.get(`${s[0]}_${s[1]}`);
+    if (!d) return { e: null };
+    const o = (s[3] * 256 + s[2]) * 4;
+    e[k] = Math.max(0, d[o] * 256 + d[o + 1] + d[o + 2] / 256 - 32768);
+  }
+  // a light smoothing pass so tile noise doesn't add fake climbing
+  const sm = e.map((v, k) => (e[Math.max(0, k - 1)] + v * 2 + e[Math.min(N - 1, k + 1)]) / 4);
+  let min = Infinity, max = -Infinity;
+  for (const v of sm) { min = Math.min(min, v); max = Math.max(max, v); }
+  const gainTo = new Float32Array(N);
+  for (let k = 1; k < N; k++) gainTo[k] = gainTo[k - 1] + Math.max(0, sm[k] - sm[k - 1]);
+  return { e: sm, min, max, gainTo, total };
+}
+const ELEV = new WeakMap(), ELEV_JOBS = new Set();
+const NO_PROFILE = new Set([...AIR, "boat", "ship", "cablecar"]);
+function elevFor(L) {
+  if (S.elev === false || !L.route || NO_PROFILE.has(L.mode) || L.km < 2) return null;
+  const have = ELEV.get(L.route);
+  if (have !== undefined) return have && have.e && have.max - have.min >= 80 ? have : null;
+  ELEV.set(L.route, null);
+  const job = sampleElev(L.route).catch(() => ({ e: null })).then(v => { ELEV.set(L.route, v); requestDraw(); });
+  ELEV_JOBS.add(job); job.finally(() => ELEV_JOBS.delete(job));
+  return null;
+}
+function drawElev(L, prof, k, p, th) {
+  if (k <= 0) return;
+  const m = 44 * U, chip = CHIPS.find(r => r.y > H / 2), cw = chip ? chip.x + chip.w + 16 * U : m;
+  let w = Math.min(680 * U, W - m - cw), h = 176 * U, x = W - m - w, y = H - m - h;
+  if (w < 520 * U) { w = W - 2 * m; x = m; y = (chip ? chip.y - 14 * U : H - m) - h; }
+  ctx.save();
+  ctx.globalAlpha = clamp01(k * 1.4);
+  ctx.translate(0, (1 - easeOutBack(clamp01(k))) * 30 * U);
+  ctx.shadowColor = "rgba(0,0,0,.22)"; ctx.shadowBlur = 20 * U; ctx.shadowOffsetY = 6 * U;
+  rr(ctx, x, y, w, h, 18 * U); ctx.fillStyle = th.chipBg; ctx.fill();
+  ctx.shadowColor = "transparent";
+  const N = prof.e.length, idx = Math.min(N - 1, p * (N - 1)), j = Math.floor(idx), f = idx - j;
+  const now = prof.e[j] + ((prof.e[Math.min(N - 1, j + 1)] - prof.e[j]) * f);
+  const gain = prof.gainTo[j] + (prof.gainTo[Math.min(N - 1, j + 1)] - prof.gainTo[j]) * f;
+  const pad = 22 * U;
+  ctx.fillStyle = th.text; ctx.textBaseline = "alphabetic";
+  ctx.globalAlpha *= 0.7; ctx.font = `700 ${17 * U}px "Manrope", sans-serif`;
+  ctx.fillText("ELEVATION", x + pad, y + 32 * U);
+  ctx.textAlign = "right"; ctx.font = `600 ${20 * U}px "JetBrains Mono", monospace`;
+  ctx.fillText(`▲ ${Math.round(gain).toLocaleString("en-US")} m climbed`, x + w - pad, y + 32 * U);
+  ctx.globalAlpha /= 0.7;
+  ctx.font = `700 ${34 * U}px "JetBrains Mono", monospace`; ctx.textAlign = "left";
+  ctx.fillText(`${Math.round(now).toLocaleString("en-US")} m`, x + pad, y + 72 * U);
+  // the graph: the whole climb faint, the part already traveled in the route color
+  const gx = x + pad, gw = w - 2 * pad, gy = y + 88 * U, gh = h - 88 * U - pad;
+  const lo = prof.min - (prof.max - prof.min) * 0.08, span = (prof.max - lo) || 1;
+  const X = i => gx + gw * i / (N - 1), Y = v => gy + gh - gh * (v - lo) / span;
+  const area = upto => {
+    ctx.beginPath(); ctx.moveTo(gx, gy + gh);
+    const last = Math.floor(upto);
+    for (let i = 0; i <= last; i++) ctx.lineTo(X(i), Y(prof.e[i]));
+    if (upto > last) ctx.lineTo(X(upto), Y(now));
+    ctx.lineTo(X(upto), gy + gh); ctx.closePath();
+  };
+  area(N - 1); ctx.fillStyle = th.text; ctx.globalAlpha *= 0.14; ctx.fill(); ctx.globalAlpha /= 0.14;
+  area(idx); ctx.fillStyle = th.route; ctx.globalAlpha *= 0.45; ctx.fill(); ctx.globalAlpha /= 0.45;
+  ctx.beginPath();
+  for (let i = 0; i <= j; i++) i ? ctx.lineTo(X(i), Y(prof.e[i])) : ctx.moveTo(X(i), Y(prof.e[i]));
+  ctx.lineTo(X(idx), Y(now));
+  ctx.strokeStyle = th.route; ctx.lineWidth = 4 * U; ctx.lineJoin = "round"; ctx.stroke();
+  ctx.beginPath(); ctx.arc(X(idx), Y(now), 9 * U, 0, Math.PI * 2); ctx.fillStyle = "#fff"; ctx.fill();
+  ctx.lineWidth = 4 * U; ctx.stroke();
+  ctx.restore();
 }
 function camAt(t) {
   if (!TL.legs.length) return TL.whole;
@@ -1810,6 +1979,7 @@ function draw(t) {
   const cam = camAt(t);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   drawBaseMap(cam, th);
+  applyLight(...lightAt(t));
   if (!TL.st.length) {
     ctx.save(); ctx.fillStyle = th.text; ctx.globalAlpha = 0.85; ctx.textAlign = "center";
     ctx.font = `700 ${44 * U}px "Bricolage Grotesque", sans-serif`;
@@ -1870,6 +2040,12 @@ function draw(t) {
     const end = L.td1 + 0.6;
     if (t >= L.t0 && t <= end) drawLegBanner(L, Math.min((t - L.t0) / 0.35, (end - t) / 0.35), th);
   }
+  if (S.elev !== false) for (const L of TL.legs) {
+    const end = L.td1 + 0.9;
+    if (t < L.t0 || t > end) continue;
+    const prof = elevFor(L);
+    if (prof) drawElev(L, prof, Math.min((t - L.t0) / 0.35, (end - t) / 0.35), ease(clamp01((t - L.td0) / (L.td1 - L.td0))), th);
+  }
   CARD_TOP = Infinity; CARD_SIDE = "";
   for (const cd of TL.cards) {
     if (t < cd.t0 || t > cd.t1) continue;
@@ -1889,6 +2065,11 @@ function draw(t) {
 }
 async function preloadMap() {
   if (ROUTE_JOBS.size) { setStatus("Finding routes…"); await Promise.race([Promise.all([...ROUTE_JOBS.values()]), wait(20000)]); }
+  if (!TL) buildTimeline();
+  if (S.elev !== false) {
+    TL.legs.forEach(elevFor);
+    if (ELEV_JOBS.size) { setStatus("Measuring hills…"); await Promise.race([Promise.all([...ELEV_JOBS]), wait(15000)]); }
+  }
   if (!map) return;
   setStatus("Loading the map…");
   draw(0);
@@ -2240,7 +2421,23 @@ function modePanel(s, i, mode) {
   });
   const th2 = document.createElement("span"); th2.className = "hint-line"; th2.textContent = "Leave empty to use the estimate.";
   tr.append(tl, ti, th2);
-  p.append(grid, up, tr);
+  const lr = document.createElement("div"); lr.className = "photo-row";
+  const ll = document.createElement("span"); ll.className = "hint-line"; ll.textContent = "Light";
+  const seg = document.createElement("div"); seg.className = "seg"; seg.setAttribute("role", "group"); seg.setAttribute("aria-label", `Lighting for the trip to ${s.name}`);
+  seg.style.flex = "1 1 260px";
+  for (const [k, label] of LIGHTS) {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.dataset.v = k;
+    b.setAttribute("aria-pressed", String((s.light || "auto") === k));
+    b.addEventListener("click", () => {
+      if (k === "auto") delete s.light; else s.light = k;
+      seg.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+      if (S.light === false) setStatus("Turn on Day and night lighting under Look to see this.");
+      persist(); TL = null; buildTimeline(); requestDraw();
+    });
+    seg.appendChild(b);
+  }
+  lr.append(ll, seg);
+  p.append(grid, up, tr, lr);
   if (s.track) {
     const rm = document.createElement("button"); rm.type = "button"; rm.className = "ghost"; rm.textContent = "Remove GPS track (use roads instead)";
     rm.addEventListener("click", () => { delete s.track; LEG_OPEN.delete(s); routeChanged(); });
@@ -2268,6 +2465,18 @@ function parseTrack(text) {
     }
   }
   segs = segs.map(sg => sg.filter(q => isFinite(q[0]) && isFinite(q[1]) && Math.abs(q[1]) <= 90)).filter(sg => sg.length > 1);
+  // saved places (Google My Maps pins, GPX waypoints) become stops when the file has no path
+  const points = [];
+  for (const pm of tag(doc, "Placemark")) {
+    const pt = tag(pm, "Point")[0], c = pt && tag(pt, "coordinates")[0], nm = tag(pm, "name")[0];
+    if (!c) continue;
+    const [lo, la] = c.textContent.trim().split(",").map(Number);
+    if (isFinite(lo) && isFinite(la)) points.push({ lon: lo, lat: la, name: nm ? nm.textContent.trim() : "" });
+  }
+  for (const w of tag(doc, "wpt")) {
+    const nm = tag(w, "name")[0], lo = +w.getAttribute("lon"), la = +w.getAttribute("lat");
+    if (isFinite(lo) && isFinite(la)) points.push({ lon: lo, lat: la, name: nm ? nm.textContent.trim() : "" });
+  }
   // segments that continue where the last one stopped become one leg
   const legs = [];
   for (const sg of segs) {
@@ -2275,7 +2484,28 @@ function parseTrack(text) {
     if (last) { const e = last[last.length - 1]; if (kmFlat(e[0], e[1], sg[0][0], sg[0][1]) < 1) { last.push(...sg); continue; } }
     legs.push(sg);
   }
+  legs.points = points;
   return legs;
+}
+// KMZ (Google My Maps, Google Earth) is a zip holding a .kml file
+async function kmlFromKmz(buf) {
+  const dv = new DataView(buf), u = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = u.length - 22; i >= Math.max(0, u.length - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return null;
+  let o = dv.getUint32(eocd + 16, true);
+  const count = dv.getUint16(eocd + 10, true);
+  for (let k = 0; k < count && dv.getUint32(o, true) === 0x02014b50; k++) {
+    const method = dv.getUint16(o + 10, true), size = dv.getUint32(o + 20, true);
+    const nl = dv.getUint16(o + 28, true), el = dv.getUint16(o + 30, true), cl = dv.getUint16(o + 32, true), lo = dv.getUint32(o + 42, true);
+    const name = new TextDecoder().decode(u.subarray(o + 46, o + 46 + nl));
+    o += 46 + nl + el + cl;
+    if (!/\.kml$/i.test(name)) continue;
+    const start = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true), data = u.subarray(start, start + size);
+    if (method === 0) return new TextDecoder().decode(data);
+    if (method === 8) return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+  }
+  return null;
 }
 // keep the shape, drop the jitter: points at least 15 m apart, at most 3000 per leg
 function thinTrack(sg) {
@@ -2302,8 +2532,23 @@ document.getElementById("gpx-file").addEventListener("change", async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = "";
   if (!f) return;
   let legs = null;
-  try { legs = parseTrack(await f.text()); } catch (err) { legs = null; }
-  if (!legs || !legs.length) return setStatus("No track found in that file. Export a GPX or KML track and try again.", true);
+  try {
+    const buf = await f.arrayBuffer(), zip = new Uint8Array(buf, 0, 2);
+    const text = zip[0] === 0x50 && zip[1] === 0x4b ? await kmlFromKmz(buf) : new TextDecoder().decode(buf);
+    legs = text ? parseTrack(text) : null;
+  } catch (err) { legs = null; }
+  if (legs && !legs.length && legs.points.length) {
+    pause();
+    for (const q of legs.points) {
+      const named = q.name ? { name: q.name.slice(0, 40), country: placeName(q.lat, q.lon, "").country } : placeName(q.lat, q.lon, `Place ${S.stops.length + 1}`);
+      const st = { ...named, lat: q.lat, lon: q.lon }, prev = S.stops[S.stops.length - 1];
+      if (prev) st.mode = guessMode(prev, st);
+      S.stops.push(st);
+    }
+    computeVisited(); routeChanged();
+    return setStatus(`Added ${legs.points.length} saved place${legs.points.length === 1 ? "" : "s"} as stops, in the file's order. Drag them into your travel order if needed.`);
+  }
+  if (!legs || !legs.length) return setStatus("No track or places found in that file. Export a GPX, KML or KMZ and try again.", true);
   pause();
   let prev = S.stops[S.stops.length - 1], added = 0;
   for (const sg of legs) {
@@ -2322,6 +2567,84 @@ document.getElementById("gpx-file").addEventListener("change", async e => {
   }
   computeVisited(); routeChanged();
   setStatus(`Imported ${legs.length} track${legs.length === 1 ? "" : "s"} (${added} stop${added === 1 ? "" : "s"} added). Rename stops or change the transport in the list.`);
+});
+// ---------- photos placed by their GPS data ----------
+// reads the EXIF block (JPEG, and HEIC from iPhones) for where and when each photo was taken
+function exifFrom(buf) {
+  const u = new Uint8Array(buf), dv = new DataView(buf);
+  let base = -1;
+  for (let i = 0; i < u.length - 10; i++) {
+    if (u[i] === 0x45 && u[i + 1] === 0x78 && u[i + 2] === 0x69 && u[i + 3] === 0x66 && u[i + 4] === 0 && u[i + 5] === 0 &&
+      ((u[i + 6] === 0x4d && u[i + 7] === 0x4d) || (u[i + 6] === 0x49 && u[i + 7] === 0x49))) { base = i + 6; break; }
+  }
+  if (base < 0) return {};
+  try {
+    const le = u[base] === 0x49, u16 = o => dv.getUint16(base + o, le), u32 = o => dv.getUint32(base + o, le);
+    const ifd = o => { const n = u16(o), m = {}; for (let k = 0; k < n; k++) { const e = o + 2 + k * 12; m[u16(e)] = { count: u32(e + 4), off: e + 8 }; } return m; };
+    const ascii = en => { const o = en.count > 4 ? u32(en.off) : en.off; let s = ""; for (let k = 0; k < en.count - 1; k++) s += String.fromCharCode(u[base + o + k]); return s; };
+    const rats = en => { const o = u32(en.off), r = []; for (let k = 0; k < en.count; k++) r.push(u32(o + 8 * k) / (u32(o + 8 * k + 4) || 1)); return r; };
+    const out = {}, i0 = ifd(u32(4));
+    const when = en => Date.parse(ascii(en).replace(/^(\d+):(\d+):(\d+) /, "$1-$2-$3T"));
+    if (i0[0x8769]) { const ex = ifd(u32(i0[0x8769].off)), d = ex[0x9003] || ex[0x9004]; if (d) out.date = when(d); }
+    if (!(out.date > 0) && i0[0x132]) out.date = when(i0[0x132]);
+    if (i0[0x8825]) {
+      const g = ifd(u32(i0[0x8825].off));
+      if (g[2] && g[4]) {
+        const dms = a => a[0] + a[1] / 60 + a[2] / 3600;
+        out.lat = dms(rats(g[2])) * (g[1] && u[base + g[1].off] === 0x53 ? -1 : 1);
+        out.lon = dms(rats(g[4])) * (g[3] && u[base + g[3].off] === 0x57 ? -1 : 1);
+      }
+    }
+    return out;
+  } catch (e) { return {}; }
+}
+document.getElementById("geo-photos").addEventListener("change", async e => {
+  const files = [...(e.target.files || [])]; e.target.value = "";
+  if (!files.length) return;
+  pause(); setStatus(`Reading ${files.length} photo${files.length === 1 ? "" : "s"}…`);
+  const geo = [];
+  let noGps = 0;
+  for (const f of files) {
+    let ex = {};
+    try { ex = exifFrom(await f.arrayBuffer()); } catch (err) {}
+    if (isFinite(ex.lat) && isFinite(ex.lon) && (ex.lat || ex.lon)) geo.push({ f, lat: ex.lat, lon: ex.lon, date: ex.date > 0 ? ex.date : Infinity });
+    else noGps++;
+  }
+  geo.sort((a, b) => a.date - b.date);
+  // photos taken within 1 km of the one before belong to the same place; the first one is used
+  const spots = [];
+  for (const g of geo) { const last = spots[spots.length - 1]; if (last && haversine(last, g) < 1) continue; spots.push(g); }
+  let made = 0, onStops = 0, hadPhoto = 0, noPic = 0;
+  for (const g of spots) {
+    let near = null, nd = 3;
+    for (const s of S.stops) { const d = haversine(s, g); if (d < nd) { nd = d; near = s; } }
+    let s = near;
+    if (near) { if (near.photoId) { hadPhoto++; continue; } onStops++; }
+    else {
+      s = { ...placeName(g.lat, g.lon, "Photo spot"), lat: g.lat, lon: g.lon };
+      if (isFinite(g.date)) s.day = new Date(g.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+      // fit it in where it adds the least distance to the route
+      const st = S.stops; let at = st.length, best = st.length ? haversine(st[st.length - 1], s) : 0;
+      for (let j = 0; j < st.length; j++) {
+        const cost = haversine(s, st[j]) + (j ? haversine(st[j - 1], s) - haversine(st[j - 1], st[j]) : 0);
+        if (cost < best) { best = cost; at = j; }
+      }
+      st.splice(at, 0, s);
+      if (at > 0) s.mode = guessMode(st[at - 1], s);
+      if (at === 0 && st[1]) st[1].mode = st[1].mode || guessMode(s, st[1]);
+      made++;
+    }
+    try { await addPhoto(s, g.f); } catch (err) { noPic++; }
+  }
+  fixModes(); computeVisited(); routeChanged();
+  const parts = [];
+  if (made) parts.push(`${made} new stop${made === 1 ? "" : "s"}`);
+  if (onStops) parts.push(`${onStops} photo${onStops === 1 ? "" : "s"} added to stops you had`);
+  let msg = parts.length ? `Placed your photos: ${parts.join(", ")}.` : "No photos were placed.";
+  if (hadPhoto) msg += ` ${hadPhoto} matched stops that already have a photo, so they were skipped.`;
+  if (noGps) msg += ` ${noGps} had no location data (on iPhone, tap Options when sharing and turn on Location, or export the original).`;
+  if (noPic) msg += ` ${noPic} couldn't be shown in this browser (HEIC works in Safari; use JPG elsewhere), but their stops were placed.`;
+  setStatus(msg, !parts.length);
 });
 function detailsChanged() {
   pause(); TL = null; buildTimeline(); tNow = TL.total; persist(); requestDraw();
@@ -2532,7 +2855,7 @@ ROUTE_COLORS.forEach(c => {
 const titleIn = document.getElementById("title-in");
 titleIn.value = S.title || "";
 titleIn.addEventListener("input", () => { S.title = titleIn.value; persist(); requestDraw(); });
-[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"]].forEach(([id, key]) => {
+[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"], ["opt-light", "light"], ["opt-elev", "elev"]].forEach(([id, key]) => {
   const el = document.getElementById(id); el.checked = !!S[key];
   el.addEventListener("change", () => {
     S[key] = el.checked; baseKey = "";
@@ -2569,7 +2892,7 @@ function syncControls() {
 const tripSel = document.getElementById("trip-select");
 const tripName = document.getElementById("trip-name");
 const tripDel = document.getElementById("trip-del");
-const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"]];
+const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"], ["opt-light", "light"], ["opt-elev", "elev"]];
 function renderTrips() {
   const ids = Object.keys(STORE.trips);
   tripSel.innerHTML = "";
