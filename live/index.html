@@ -134,6 +134,8 @@ button { cursor: pointer; }
 .num.kind { background: var(--accent); color: var(--accent-fg); }
 .empty-stops { padding: 18px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; }
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.share-row { margin-top: 8px; }
+#share-out { margin-top: 8px; font-size: 12px; }
 .ghost { border: 1px solid var(--line); background: var(--surface); border-radius: 9px; padding: 7px 12px; font-weight: 600; font-size: 13px; }
 .ghost:hover { background: var(--surface-2); }
 
@@ -221,6 +223,13 @@ button { cursor: pointer; }
         <button class="ghost" id="trip-dup" type="button">Duplicate</button>
         <button class="ghost" id="trip-del" type="button">Delete trip</button>
       </div>
+      <div class="row-btns share-row">
+        <button class="ghost" id="trip-share" type="button">Copy share link</button>
+        <button class="ghost" id="backup-btn" type="button">Back up all trips</button>
+        <button class="ghost" id="restore-btn" type="button">Restore backup</button>
+        <input id="restore-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <input class="text-in" id="share-out" type="text" readonly hidden aria-label="Share link for this trip">
     </section>
 
     <section class="card" aria-labelledby="route-h">
@@ -2622,6 +2631,134 @@ tripDel.addEventListener("click", () => {
   setStatus("Trip deleted.");
 });
 
+// ---------- share links & backups ----------
+// a share link carries the whole trip (stops, notes, GPS tracks, look) squeezed into the URL hash;
+// photos and music are too big for a link, so they travel in the backup file instead
+function b64Enc(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function b64Dec(str) {
+  const s = atob(str), u = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+async function packLink(obj) {
+  const st = new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  return "1." + b64Enc(new Uint8Array(await new Response(st).arrayBuffer())).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function unpackLink(str) {
+  const [ver, body] = str.split(".");
+  if (ver !== "1" || !body) throw new Error("unknown link version");
+  const pad = body.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((body.length + 3) % 4);
+  const st = new Blob([b64Dec(pad)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return JSON.parse(await new Response(st).text());
+}
+function shareable(trip) {
+  const t = JSON.parse(JSON.stringify(trip));
+  t.musicId = null; t.musicName = "";
+  for (const s of t.stops) {
+    delete s.photoId; delete s.iconId; delete s.iconFit;
+    if (s.mode === "custom") s.mode = "car";
+  }
+  // settings left at their defaults don't need to ride along
+  for (const k in DEFAULTS) if (JSON.stringify(t[k]) === JSON.stringify(DEFAULTS[k])) delete t[k];
+  return t;
+}
+const sameTrip = (a, b) => JSON.stringify(shareable(a)) === JSON.stringify(shareable(b));
+function cleanTrip(t) {
+  if (!t || typeof t !== "object" || !Array.isArray(t.stops)) return null;
+  const stops = t.stops.filter(s => s && isFinite(s.lat) && isFinite(s.lon));
+  return Object.assign({}, DEFAULTS, t, { stops, name: String(t.name || "Shared trip").slice(0, 50) });
+}
+const shareOut = document.getElementById("share-out");
+document.getElementById("trip-share").addEventListener("click", async () => {
+  if (!S.stops.length) return setStatus("Add some stops before sharing this trip.", true);
+  if (typeof CompressionStream === "undefined") return setStatus("This browser can't make share links. Try a recent Chrome, Edge, Safari or Firefox.", true);
+  const link = location.origin + location.pathname + "#trip=" + await packLink(shareable(S));
+  shareOut.hidden = false; shareOut.value = link;
+  const left = S.stops.some(s => s.photoId || s.iconId) || S.musicId ? " Photos and music stay on this computer; use Back up all trips to move those." : "";
+  try {
+    await navigator.clipboard.writeText(link);
+    setStatus(`Share link copied (${(link.length / 1000).toFixed(1)}k characters).` + left);
+  } catch (e) {
+    shareOut.focus(); shareOut.select();
+    setStatus("Copy the share link from the box under the trip buttons." + left);
+  }
+});
+shareOut.addEventListener("focus", () => shareOut.select());
+async function openSharedLink() {
+  const m = location.hash.match(/^#trip=(.+)$/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  let trip;
+  try { trip = cleanTrip(await unpackLink(m[1])); } catch (e) { trip = null; }
+  if (!trip) return setStatus("That share link is damaged or incomplete. Ask for it again.", true);
+  const have = Object.keys(STORE.trips).find(id => sameTrip(STORE.trips[id], trip));
+  if (have) { switchTrip(have); return setStatus(`“${trip.name}” is already in your trips, so it's open now.`); }
+  const id = newId(); STORE.trips[id] = trip;
+  switchTrip(id); persist();
+  setStatus(`Opened the shared trip “${trip.name}”. It's saved in your trips; changes stay on your computer.`);
+}
+window.addEventListener("hashchange", openSharedLink);
+
+// a backup is one .json file with every trip plus their photos, vehicle icons and music
+document.getElementById("backup-btn").addEventListener("click", async () => {
+  setStatus("Packing your trips…");
+  const ids = new Set();
+  for (const tr of Object.values(STORE.trips)) {
+    if (tr.musicId) ids.add(tr.musicId);
+    for (const s of tr.stops) { if (s.photoId) ids.add(s.photoId); if (s.iconId) ids.add(s.iconId); }
+  }
+  const blobs = {};
+  let missing = 0;
+  for (const id of ids) {
+    try {
+      const b = await idb("readonly", st => st.get(id));
+      if (b) blobs[id] = { type: b.type, data: b64Enc(new Uint8Array(await b.arrayBuffer())) }; else missing++;
+    } catch (e) { missing++; }
+  }
+  const file = new Blob([JSON.stringify({ app: "route-reel", kind: "backup", version: 1, saved: new Date().toISOString(), current: STORE.current, trips: STORE.trips, blobs })], { type: "application/json" });
+  const filename = `route-reel-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const n = Object.keys(STORE.trips).length;
+  try {
+    await (await downloadsP).save({ filename, data: file });
+    setStatus(`Saved ${filename}: ${n} trip${n === 1 ? "" : "s"}, ${Object.keys(blobs).length} photo and music file${Object.keys(blobs).length === 1 ? "" : "s"}, ${(file.size / 1048576).toFixed(1)} MB.` + (missing ? ` ${missing} file${missing === 1 ? " was" : "s were"} already missing from this browser.` : ""));
+  } catch (e) {
+    setStatus(e && e.code === "declined" ? "Backup cancelled." : "The backup couldn't be saved here. Open the page in a normal browser and try again.", !(e && e.code === "declined"));
+  }
+});
+const restoreFile = document.getElementById("restore-file");
+document.getElementById("restore-btn").addEventListener("click", () => restoreFile.click());
+restoreFile.addEventListener("change", async () => {
+  const f = restoreFile.files[0]; restoreFile.value = "";
+  if (!f) return;
+  let data;
+  try { data = JSON.parse(await f.text()); } catch (e) { data = null; }
+  if (!data || data.app !== "route-reel" || !data.trips) return setStatus("That file isn't a Route Reel backup.", true);
+  pause(); setStatus("Restoring…");
+  let stored = 0, failed = 0;
+  for (const [id, b] of Object.entries(data.blobs || {})) {
+    try {
+      if (await idb("readonly", st => st.get(id))) continue;
+      await idb("readwrite", st => st.put(new Blob([b64Dec(b.data)], { type: b.type || "" }), id)); stored++;
+    } catch (e) { failed++; }
+  }
+  let added = 0, same = 0, first = null;
+  for (const [id, raw] of Object.entries(data.trips)) {
+    const trip = cleanTrip(raw);
+    if (!trip) continue;
+    if (Object.values(STORE.trips).some(tr => sameTrip(tr, trip) && tr.musicId === trip.musicId)) { same++; continue; }
+    const nid = STORE.trips[id] ? newId() : id;
+    STORE.trips[nid] = trip; added++;
+    if (!first || id === data.current) first = nid;
+  }
+  persist();
+  if (first) switchTrip(first); else renderTrips();
+  setStatus(`Restored ${added} trip${added === 1 ? "" : "s"}` + (same ? `, skipped ${same} you already have` : "") + (stored ? `, ${stored} photo and music file${stored === 1 ? "" : "s"}` : "") + "." + (failed ? ` ${failed} file${failed === 1 ? "" : "s"} couldn't be stored in this browser.` : ""), !!failed);
+});
+
 // ---------- present & export ----------
 const statusEl = document.getElementById("status");
 function setStatus(msg, err) { statusEl.textContent = msg; statusEl.classList.toggle("err", !!err); }
@@ -2773,6 +2910,7 @@ renderTrips();
 requestDraw();
 loadPhotos();
 renderMusic(); loadMusic();
+openSharedLink();
 window.addEventListener("resize", () => requestDraw());
 })();
 </script>
