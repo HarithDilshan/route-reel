@@ -280,6 +280,12 @@ button { cursor: pointer; }
           <button type="button" data-v="ride">Ride along</button>
         </div>
       </div>
+      <div class="field"><span class="label">Map view</span>
+        <div class="seg" id="view-seg">
+          <button type="button" data-v="flat">Flat</button>
+          <button type="button" data-v="3d">3D tilt</button>
+        </div>
+      </div>
       <div class="field"><span class="label">How close the camera gets</span>
         <div class="seg" id="zoom-seg">
           <button type="button" data-v="normal">Normal</button>
@@ -430,7 +436,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat" };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -643,9 +649,31 @@ function fitCam(pts) {
   return { cx, cy, s };
 }
 function lerpCam(a, b, t) {
-  return { cx: a.cx + (b.cx - a.cx) * t, cy: a.cy + (b.cy - a.cy) * t, s: Math.exp(Math.log(a.s) + (Math.log(b.s) - Math.log(a.s)) * t) };
+  const b0 = a.b || 0, db = (((b.b || 0) - b0) % 360 + 540) % 360 - 180;
+  return { cx: a.cx + (b.cx - a.cx) * t, cy: a.cy + (b.cy - a.cy) * t, s: Math.exp(Math.log(a.s) + (Math.log(b.s) - Math.log(a.s)) * t),
+    p: (a.p || 0) + ((b.p || 0) - (a.p || 0)) * t, b: b0 + db * t };
 }
-const proj = (cam, p) => [W / 2 + (mx(p.lon) - cam.cx) * cam.s, H / 2 - (my(p.lat) - cam.cy) * cam.s];
+// 3D view: tilt the camera back and pull out a little, since a tilted view shows more ground ahead
+const is3D = () => S.view === "3d";
+const PITCH = { whole: 35, fit: 50, ride: 62 };
+const tilted = (cam, pitch) => is3D() ? { ...cam, s: cam.s * 0.7, p: pitch, b: 0 } : cam;
+// flat views use our own Mercator math; tilted views ask the map (it knows the perspective and the terrain height)
+let MAPCAM = null, MAPLON = 0;
+const projFlat = (cam, p) => [W / 2 + (mx(p.lon) - cam.cx) * cam.s, H / 2 - (my(p.lat) - cam.cy) * cam.s];
+const proj = (cam, p) => {
+  if (MAPCAM === cam && map && (cam.p || cam.b)) {
+    // skip ground behind the camera or past the horizon; the map would pin it to the top edge
+    const [fx, fy] = projFlat(cam, p), dx = fx - W / 2, dy = fy - H / 2, br = (cam.b || 0) * RAD;
+    const ahead = dx * Math.sin(br) - dy * Math.cos(br);
+    if (ahead < -0.75 * H || Math.hypot(dx, dy) > 5 * Math.max(W, H)) return [NaN, NaN];
+    let lon = p.lon;
+    while (lon - MAPLON > 180) lon -= 360;
+    while (lon - MAPLON < -180) lon += 360;
+    const q = map.project([lon, p.lat]);
+    return [q.x * MAP_RATIO, q.y * MAP_RATIO];
+  }
+  return projFlat(cam, p);
+};
 const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 const easeOutBack = t => { const c = 1.6; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); };
 const clamp01 = t => Math.max(0, Math.min(1, t));
@@ -655,7 +683,7 @@ let TL = null;
 function buildTimeline() {
   const st = unwrapped();
   const n = st.length;
-  const whole = n ? fitCam(st) : { cx: mx(80), cy: my(15), s: W / (2 * Math.PI) * 1.4 };
+  const whole = n ? tilted(fitCam(st), PITCH.whole) : { cx: mx(80), cy: my(15), s: W / (2 * Math.PI) * 1.4 };
   const ride = S.camera === "ride";
   const follow = S.camera === "follow" || ride;
   const legs = [];
@@ -665,7 +693,7 @@ function buildTimeline() {
   if (n && hold(st[0])) cards.push({ i: 0, t0: off + 0.5, t1: off + 0.5 + hold(st[0]) });
   const intro = off + (n && hold(st[0]) ? 0.5 + hold(st[0]) + 0.4 : 1.0);
   let t = intro;
-  let prevCam = follow && n > 1 ? fitCam([st[0], st[1]]) : whole;
+  let prevCam = follow && n > 1 ? tilted(fitCam([st[0], st[1]]), PITCH.fit) : whole;
   const introCam = prevCam;
   const appear = n ? [off + 0.15] : [];
   let cum = 0;
@@ -683,17 +711,22 @@ function buildTimeline() {
     const km = route ? route.km : haversine(st[i - 1], st[i]);
     // ride along: a close camera that travels with the vehicle on ground legs
     const rideS = ride && !AIR.has(mode) ? rideScale(km, (st[i - 1].lat + st[i].lat) / 2) : 0;
-    const camTo = rideS ? { cx: mx(st[i].lon), cy: my(st[i].lat), s: rideS } : follow ? fitCam(fitPts) : whole;
+    const camTo = rideS ? { cx: mx(st[i].lon), cy: my(st[i].lat), s: rideS } : follow ? tilted(fitCam(fitPts), PITCH.fit) : whole;
     const camStart = rideS ? { cx: mx(st[i - 1].lon), cy: my(st[i - 1].lat), s: rideS } : camTo;
     const moveDur = rideS ? 1.0 : follow && i > 1 ? 0.8 : 0;
     const leg = { i, a: st[i - 1], b: st[i], mode, route, shift, camFrom: prevCam, camTo, camStart, rideS, t0: t, td0: t + moveDur, td1: t + moveDur + S.speed * (rideS ? 1.6 : 1), km, cumBefore: cum };
+    if (rideS && is3D()) {
+      // in 3D the ride-along camera sits behind the vehicle, facing the way it travels
+      leg.camStart = { ...camStart, p: PITCH.ride, b: headingAt(leg, 0) };
+      leg.camTo = { ...camTo, p: PITCH.ride, b: headingAt(leg, 1) };
+    }
     const h = hold(st[i]);
     if (h) cards.push({ i, t0: leg.td1 + 0.3, t1: leg.td1 + 0.3 + h });
     leg.t1 = leg.td1 + 0.35 + (h ? h + 0.35 : 0);
     appear.push(leg.td1);
     legs.push(leg);
     cum += km;
-    t = leg.t1; prevCam = camTo;
+    t = leg.t1; prevCam = leg.camTo;
   }
   const outroMove = follow && n > 1 ? 1.2 : 0;
   const outro = { t0: t, t1: t + outroMove, camFrom: prevCam };
@@ -735,13 +768,20 @@ function geoAtKm(L, d) {
   const f = Math.max(0, Math.min(1, d / (L.km || 1)));
   return [mx(L.a.lon) + (mx(L.b.lon) - mx(L.a.lon)) * f, my(L.a.lat) + (my(L.b.lat) - my(L.a.lat)) * f];
 }
+// compass direction of travel at point p of a leg, looking over a few km so the camera turns smoothly
+function headingAt(L, p) {
+  const total = L.route ? L.route.cum[L.route.cum.length - 1] : L.km, d = p * total;
+  const win = Math.max(Math.min(total * 0.08, 8), total * 0.01);
+  const [x0, y0] = geoAtKm(L, Math.min(d, total - win) - win), [x1, y1] = geoAtKm(L, Math.max(d, win) + win);
+  return Math.atan2(x1 - x0, y1 - y0) / RAD;
+}
 function rideCam(L, p) {
   // center on the vehicle, averaged over a short stretch so the camera glides through bends
   const total = L.route ? L.route.cum[L.route.cum.length - 1] : L.km, d = p * total;
   const win = Math.min(total * 0.04, 4);
   let cx = 0, cy = 0;
   for (const k of [-1, -0.5, 0, 0.5, 1]) { const [x, y] = geoAtKm(L, d + k * win); cx += x; cy += y; }
-  return { cx: cx / 5, cy: cy / 5, s: L.rideS };
+  return is3D() ? { cx: cx / 5, cy: cy / 5, s: L.rideS, p: PITCH.ride, b: headingAt(L, p) } : { cx: cx / 5, cy: cy / 5, s: L.rideS };
 }
 
 // ---------- drawing ----------
@@ -786,7 +826,7 @@ function initMap() {
   sizeMapEl();
   map = new maplibregl.Map({
     container: mapEl, style: { version: 8, sources: {}, layers: [] }, interactive: false, attributionControl: false,
-    preserveDrawingBuffer: true, pixelRatio: MAP_RATIO, fadeDuration: 0, center: [80, 15], zoom: 2, renderWorldCopies: true, maxZoom: 19
+    preserveDrawingBuffer: true, pixelRatio: MAP_RATIO, fadeDuration: 0, center: [80, 15], zoom: 2, renderWorldCopies: true, maxZoom: 19, maxPitch: 70
   });
   map.on("style.load", () => { mapReady = true; visitedKey = ""; decorateMap(); requestDraw(); });
   map.on("data", () => requestDraw());
@@ -824,6 +864,10 @@ function decorateMap() {
 }
 function applyMapToggles() {
   if (!map || !mapReady) return;
+  // real mountains in 3D (a separate elevation source from the hill shading, as MapLibre recommends)
+  if (!map.getSource("dem3d")) map.addSource("dem3d", { type: "raster-dem", encoding: "terrarium", tileSize: 256, maxzoom: 14,
+    tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"] });
+  try { map.setTerrain(is3D() ? { source: "dem3d", exaggeration: 1.5 } : null); } catch (e) {}
   const vis = on => on ? "visible" : "none";
   for (const l of map.getStyle().layers) {
     const sl = l["source-layer"] || "", id = l.id;
@@ -846,16 +890,17 @@ function camToMap(cam) {
   // our camera: canvas px per radian of Web Mercator; MapLibre: 512 * 2^zoom CSS px per world
   const zoom = Math.log2(2 * Math.PI * cam.s / (512 * MAP_RATIO));
   let lon = cam.cx / RAD; lon = ((lon + 540) % 360) - 180;
-  return { center: [lon, myInv(cam.cy)], zoom };
+  return { center: [lon, myInv(cam.cy)], zoom, pitch: cam.p || 0, bearing: cam.b || 0 };
 }
 function drawBaseMap(cam, th) {
   ctx.fillStyle = th.ocean; ctx.fillRect(0, 0, W, H);
   if (!map) return;
   setMapStyle();
-  const tk = [S.terrain, S.visited, S.rails, S.roads, S.water, S.countries, S.towns, [...visitedIds].join(","), !!world.hi, mapStyleKey].join("|");
+  const tk = [S.terrain, S.visited, S.rails, S.roads, S.water, S.countries, S.towns, [...visitedIds].join(","), !!world.hi, mapStyleKey, S.view].join("|");
   if (tk !== toggleKey && mapReady) { toggleKey = tk; applyMapToggles(); }
   const v = camToMap(cam);
-  map.jumpTo({ center: v.center, zoom: Math.max(0, Math.min(19, v.zoom)), bearing: 0, pitch: 0 });
+  map.jumpTo({ center: v.center, zoom: Math.max(0, Math.min(19, v.zoom)), bearing: v.bearing, pitch: v.pitch });
+  MAPCAM = cam; MAPLON = v.center[0];
   map.redraw();
   // place every label for this exact view now; MapLibre otherwise reuses a "recent" placement for a while,
   // which leaves fresh tiles without names when frames are rendered faster than real time
@@ -1320,7 +1365,14 @@ function pathUpTo(L, cam, p) {
 const DASH = { plane: [16, 14], seaplane: [16, 14], helicopter: [10, 10], boat: [2, 14], ship: [2, 14], walk: [2, 12], bike: [10, 8], cablecar: [4, 9] };
 function strokeLeg(pts, mode, th) {
   if (pts.length < 2) return;
-  const trace = () => { ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]); };
+  // hidden points (NaN, out of a 3D view) break the line instead of joining across them
+  const trace = () => {
+    ctx.beginPath(); let pen = false;
+    for (const q of pts) {
+      if (!isFinite(q[0]) || !isFinite(q[1])) { pen = false; continue; }
+      if (pen) ctx.lineTo(q[0], q[1]); else { ctx.moveTo(q[0], q[1]); pen = true; }
+    }
+  };
   ctx.lineCap = "round"; ctx.lineJoin = "round";
   const dash = (DASH[mode] || []).map(v => v * U);
   trace(); ctx.setLineDash(dash.length ? dash.map((v, i) => i % 2 ? v - 4 * U : v + 4 * U) : []); ctx.strokeStyle = th.casing; ctx.lineWidth = 12 * U; ctx.stroke();
@@ -1331,6 +1383,7 @@ function rr(c, x, y, w, h, r) {
   c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
 }
 function drawMarker(x, y, sc, th, kind) {
+  if (!isFinite(x) || !isFinite(y)) return;
   if (sc <= 0) return;
   ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
   ctx.shadowColor = "rgba(0,0,0,.28)"; ctx.shadowBlur = 10 * U; ctx.shadowOffsetY = 3 * U;
@@ -1352,6 +1405,7 @@ function drawMarker(x, y, sc, th, kind) {
   ctx.restore();
 }
 function drawLabel(x, y, text, alpha, th, placed, kind) {
+  if (!isFinite(x) || !isFinite(y)) return;
   if (alpha <= 0 || !text) return;
   ctx.save(); ctx.globalAlpha = alpha;
   ctx.font = `700 ${30 * U}px "Bricolage Grotesque", "Manrope", sans-serif`;
@@ -1379,6 +1433,7 @@ function drawLabel(x, y, text, alpha, th, placed, kind) {
 }
 // a round badge with the travel icon; size 1 is the moving vehicle, smaller ones mark finished legs
 function drawModeBadge(x, y, size, angle, L, th) {
+  if (!isFinite(x) || !isFinite(y)) return;
   const r = 30 * U * size, ring = 4.5 * U * size;
   const own = L.mode === "custom" && L.b.iconId && PHOTOS.get(L.b.iconId);
   const mode = L.mode === "custom" && !own ? "car" : L.mode;
@@ -1975,7 +2030,8 @@ canvas.addEventListener("click", e => {
   if (x < 0 || y < 0 || x > W || y > H) return;
   const cam = camAt(tNow);
   let lon = ((x - W / 2) / cam.s + cam.cx) / RAD;
-  const lat = myInv(cam.cy - (y - H / 2) / cam.s);
+  let lat = myInv(cam.cy - (y - H / 2) / cam.s);
+  if (map && MAPCAM && (MAPCAM.p || MAPCAM.b)) { const ll = map.unproject([x / MAP_RATIO, y / MAP_RATIO]); lon = ll.lng; lat = ll.lat; }
   lon = ((lon + 540) % 360) - 180;
   // snap to a known place within 25 km, preferring hand-picked travel spots
   let near = null, best = Infinity;
@@ -2040,6 +2096,7 @@ holdEl.addEventListener("input", () => { S.hold = +holdEl.value; holdOut.textCon
 document.querySelectorAll("#format-seg button").forEach(b => b.addEventListener("click", () => { S.format = b.dataset.v; setFormat(); syncControls(); routeChanged(); }));
 document.querySelectorAll("#camera-seg button").forEach(b => b.addEventListener("click", () => { S.camera = b.dataset.v; syncControls(); routeChanged(); }));
 document.querySelectorAll("#zoom-seg button").forEach(b => b.addEventListener("click", () => { S.zoom = b.dataset.v; syncControls(); routeChanged(); }));
+document.querySelectorAll("#view-seg button").forEach(b => b.addEventListener("click", () => { S.view = b.dataset.v; syncControls(); routeChanged(); }));
 const speedEl = document.getElementById("speed"), speedOut = document.getElementById("speed-out");
 speedEl.value = S.speed;
 speedEl.addEventListener("input", () => { S.speed = +speedEl.value; speedOut.textContent = `${S.speed.toFixed(1)} s`; routeChanged(); });
@@ -2049,6 +2106,7 @@ function syncControls() {
   document.querySelectorAll("#format-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.format)));
   document.querySelectorAll("#camera-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.camera)));
   document.querySelectorAll("#zoom-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.zoom)));
+  document.querySelectorAll("#view-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.view || "flat"))));
   speedOut.textContent = `${(+S.speed).toFixed(1)} s`;
   holdOut.textContent = `${(+S.hold).toFixed(1)} s`;
 }
