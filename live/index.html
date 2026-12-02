@@ -807,7 +807,8 @@ async function setMapStyle() {
 function decorateMap() {
   if (!map || !mapReady) return;
   const layers = map.getStyle().layers;
-  const firstAbove = (layers.find(l => /transportation|building/.test(l["source-layer"] || "") || l.type === "symbol") || {}).id;
+  // shade the land only: hills go under the water fill, so the sea floor doesn't draw rings offshore
+  const firstAbove = (layers.find(l => /^(water|transportation|building)$/.test(l["source-layer"] || "") || l.type === "symbol") || {}).id;
   if (!map.getSource("dem")) map.addSource("dem", { type: "raster-dem", encoding: "terrarium", tileSize: 256, maxzoom: 14,
     tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"] });
   if (!map.getLayer("hills")) map.addLayer({ id: "hills", type: "hillshade", source: "dem",
