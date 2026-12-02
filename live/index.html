@@ -58,6 +58,9 @@ button { cursor: pointer; }
 
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .card h2 { margin: 0; font-family: var(--display); font-size: 17px; font-weight: 700; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.card-head { display: flex; align-items: center; gap: 8px; }
+.card-head h2 { flex: 1; min-width: 0; }
+.hist { display: flex; gap: 2px; }
 .card h2 small { font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
 .label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .field { display: flex; flex-direction: column; gap: 6px; }
@@ -134,6 +137,10 @@ button { cursor: pointer; }
 .kinds button:hover:not([aria-pressed="true"]) { color: var(--fg); background: var(--surface-2); }
 .num svg { width: 15px; height: 15px; }
 .num.kind { background: var(--accent); color: var(--accent-fg); }
+.num.grip { cursor: grab; touch-action: none; user-select: none; }
+.stop.dragging { position: relative; z-index: 5; background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); border-radius: 10px; cursor: grabbing; }
+.stop.dragging .num { cursor: grabbing; }
+.stop.drop-here { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 10px; }
 .empty-stops { padding: 18px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; }
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .share-row { margin-top: 8px; }
@@ -291,7 +298,13 @@ body.presenting .stage { z-index: 1000; }
     </section>
 
     <section class="card" aria-labelledby="route-h">
-      <h2 id="route-h">Route <small id="route-total"></small></h2>
+      <div class="card-head">
+        <h2 id="route-h">Route <small id="route-total"></small></h2>
+        <div class="hist">
+          <button class="icon-btn" id="undo-btn" type="button" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+          <button class="icon-btn" id="redo-btn" type="button" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+        </div>
+      </div>
       <div class="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="city-search" type="search" placeholder="Add a stop: Kandy, Tokyo, Paris…" autocomplete="off" aria-label="Search for a place to add">
@@ -313,6 +326,12 @@ body.presenting .stage { z-index: 1000; }
       <h2 id="look-h">Look</h2>
       <div class="field"><span class="label">Map style</span><div class="styles" id="styles"></div></div>
       <div class="field"><span class="label">Route color</span><div class="colors" id="colors"></div></div>
+      <div class="field"><span class="label">Distance units</span>
+        <div class="seg" id="units-seg">
+          <button type="button" data-v="km">Kilometres and metres</button>
+          <button type="button" data-v="mi">Miles and feet</button>
+        </div>
+      </div>
       <div class="field">
         <label class="label" for="title-in">Title on video</label>
         <input class="text-in" id="title-in" type="text" maxlength="60" placeholder="Leave empty for no title">
@@ -365,6 +384,12 @@ body.presenting .stage { z-index: 1000; }
           <button type="button" data-v="full">Full trip</button>
           <button type="button" data-v="30">30 s</button>
           <button type="button" data-v="15">15 s Short</button>
+        </div>
+      </div>
+      <div class="field"><span class="label">Thumbnail</span>
+        <div class="photo-row">
+          <button class="ghost" id="thumb-btn" type="button">Save this frame as a PNG</button>
+          <span class="hint-line">Pause or scrub to the moment you want first.</span>
         </div>
       </div>
       <div class="field"><span class="label">Camera</span>
@@ -580,7 +605,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false, light: true, elev: true, logoId: null, handle: "", corner: "tr", endCard: false, endText: "" };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false, light: true, elev: true, logoId: null, handle: "", corner: "tr", endCard: false, endText: "", units: "km" };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -601,8 +626,36 @@ let S = STORE.trips[STORE.current];
 let saveTimer = 0;
 function persist() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { try { localStorage.setItem("routeReel.v2", JSON.stringify(STORE)); } catch (e) {} }, 300);
+  saveTimer = setTimeout(() => { try { localStorage.setItem("routeReel.v2", JSON.stringify(STORE)); } catch (e) {} histRecord(); }, 300);
 }
+
+// ---------- undo / redo ----------
+// every saved change of the open trip is a step; quick edits (typing, dragging a slider) group into one
+const HIST = { trip: null, stack: [], at: -1 };
+function histButtons() {
+  const u = document.getElementById("undo-btn"), r = document.getElementById("redo-btn");
+  if (u) u.disabled = HIST.at <= 0;
+  if (r) r.disabled = HIST.at >= HIST.stack.length - 1;
+}
+function histRecord() {
+  const snap = JSON.stringify(S);
+  if (HIST.trip !== STORE.current) { HIST.trip = STORE.current; HIST.stack = [snap]; HIST.at = 0; return histButtons(); }
+  if (snap === HIST.stack[HIST.at]) return;
+  HIST.stack.splice(HIST.at + 1); HIST.stack.push(snap);
+  if (HIST.stack.length > 80) HIST.stack.shift();
+  HIST.at = HIST.stack.length - 1; histButtons();
+}
+function histGo(d) {
+  const j = HIST.at + d;
+  if (j < 0 || j >= HIST.stack.length) return;
+  HIST.at = j;
+  STORE.trips[STORE.current] = JSON.parse(HIST.stack[j]);
+  switchTrip(STORE.current);   // rebuilds every control from the restored trip
+  histButtons();
+  setStatus(d < 0 ? "Undone." : "Redone.");
+}
+// a photo, icon, logo or track removed by an edit is kept while undo could still bring it back
+const inHistory = id => HIST.stack.some(x => x.includes(`"${id}"`));
 
 // ---------- photos (kept in this browser with IndexedDB) ----------
 const PHOTOS = new Map(); // id -> { img: ImageBitmap|HTMLCanvasElement, url }
@@ -657,7 +710,7 @@ async function addIcon(stop, file) {
 }
 function dropPhoto(id) {
   // an image may be shared by a duplicated trip; only delete it when no trip uses it
-  if (Object.values(STORE.trips).some(tr => tr.logoId === id || tr.stops.some(s => s.photoId === id || s.iconId === id))) return;
+  if (inHistory(id) || Object.values(STORE.trips).some(tr => tr.logoId === id || tr.stops.some(s => s.photoId === id || s.iconId === id))) return;
   const p = PHOTOS.get(id); if (p) URL.revokeObjectURL(p.url);
   PHOTOS.delete(id);
   idb("readwrite", st => st.delete(id)).catch(() => {});
@@ -695,7 +748,8 @@ function haversine(a, b) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * RAD) * Math.cos(b.lat * RAD) * Math.sin(dLon / 2) ** 2;
   return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
-const fmtKm = km => Math.round(km).toLocaleString("en-US") + " km";
+const fmtKm = km => S.units === "mi" ? Math.round(km * 0.621371).toLocaleString("en-US") + " mi" : Math.round(km).toLocaleString("en-US") + " km";
+const fmtHeight = m => S.units === "mi" ? Math.round(m * 3.28084).toLocaleString("en-US") + " ft" : Math.round(m).toLocaleString("en-US") + " m";
 // unwrap longitudes so each leg takes the short way across the date line
 function unwrapped() {
   const out = [];
@@ -1039,10 +1093,10 @@ function drawElev(L, prof, k, p, th) {
   ctx.globalAlpha *= 0.7; ctx.font = `700 ${17 * U}px "Manrope", sans-serif`;
   ctx.fillText("ELEVATION", x + pad, y + 32 * U);
   ctx.textAlign = "right"; ctx.font = `600 ${20 * U}px "JetBrains Mono", monospace`;
-  ctx.fillText(`▲ ${Math.round(gain).toLocaleString("en-US")} m climbed`, x + w - pad, y + 32 * U);
+  ctx.fillText(`▲ ${fmtHeight(gain)} climbed`, x + w - pad, y + 32 * U);
   ctx.globalAlpha /= 0.7;
   ctx.font = `700 ${34 * U}px "JetBrains Mono", monospace`; ctx.textAlign = "left";
-  ctx.fillText(`${Math.round(now).toLocaleString("en-US")} m`, x + pad, y + 72 * U);
+  ctx.fillText(fmtHeight(now), x + pad, y + 72 * U);
   // the graph: the whole climb faint, the part already traveled in the route color
   const gx = x + pad, gw = w - 2 * pad, gy = y + 88 * U, gh = h - 88 * U - pad;
   const lo = prof.min - (prof.max - prof.min) * 0.08, span = (prof.max - lo) || 1;
@@ -2279,7 +2333,7 @@ async function loadMusic() {
   renderMusic();
 }
 function dropMusic(id) {
-  if (!id || Object.values(STORE.trips).some(tr => tr.musicId === id)) return;
+  if (!id || inHistory(id) || Object.values(STORE.trips).some(tr => tr.musicId === id)) return;
   idb("readwrite", st => st.delete(id)).catch(() => {});
 }
 // what sound each leg starts with
@@ -2536,6 +2590,8 @@ function renderStops() {
     const num = document.createElement("span"); num.className = "num";
     if (s.kind && KIND_GLYPH[s.kind]) { num.classList.add("kind"); num.innerHTML = kindIcon(s.kind); num.title = `Stop ${i + 1}`; }
     else num.textContent = i + 1;
+    num.classList.add("grip"); num.title = "Drag to reorder";
+    num.addEventListener("pointerdown", e => dragStop(e, li, i));
     const nm = document.createElement("div"); nm.className = "stop-name";
     const inp = document.createElement("input"); inp.type = "text"; inp.value = s.name; inp.id = `stop-name-${i}`; inp.setAttribute("aria-label", `Name of stop ${i + 1}`); inp.maxLength = 40;
     inp.addEventListener("input", () => { s.name = inp.value; detailsChanged(); });
@@ -3051,6 +3107,7 @@ holdEl.value = S.hold;
 holdEl.addEventListener("input", () => { S.hold = +holdEl.value; holdOut.textContent = `${S.hold.toFixed(1)} s`; routeChanged(); });
 document.querySelectorAll("#format-seg button").forEach(b => b.addEventListener("click", () => { S.format = b.dataset.v; setFormat(); syncControls(); routeChanged(); }));
 document.querySelectorAll("#camera-seg button").forEach(b => b.addEventListener("click", () => { S.camera = b.dataset.v; syncControls(); routeChanged(); }));
+document.querySelectorAll("#units-seg button").forEach(b => b.addEventListener("click", () => { S.units = b.dataset.v; syncControls(); routeChanged(); }));
 document.querySelectorAll("#zoom-seg button").forEach(b => b.addEventListener("click", () => { S.zoom = b.dataset.v; syncControls(); routeChanged(); }));
 document.querySelectorAll("#view-seg button").forEach(b => b.addEventListener("click", () => { S.view = b.dataset.v; syncControls(); routeChanged(); }));
 for (const [seg, key, num] of [["quality-seg", "quality"], ["fps-seg", "fps", true], ["length-seg", "length"]])
@@ -3068,6 +3125,7 @@ function syncControls() {
   document.querySelectorAll("#quality-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.quality || "1080"))));
   document.querySelectorAll("#fps-seg button").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.v === (+S.fps || 30))));
   document.querySelectorAll("#length-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.length || "full"))));
+  document.querySelectorAll("#units-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (S.units || "km"))));
   speedOut.textContent = `${(+S.speed).toFixed(1)} s`;
   holdOut.textContent = `${(+S.hold).toFixed(1)} s`;
 }
@@ -3439,6 +3497,24 @@ exportBtn.addEventListener("click", async () => {
   recording = false; exportBtn.disabled = false; syncTransport();
   await saveVideo(downloads, new Blob(chunks, { type: mime.m }), mime.ext);
 });
+// the frame on screen, full size, for a YouTube or Instagram thumbnail
+document.getElementById("thumb-btn").addEventListener("click", async () => {
+  if (!S.stops.length) return setStatus("Add at least one stop first.", true);
+  pause(); setStatus("Making the thumbnail…");
+  draw(tNow);
+  const until = performance.now() + 10000;
+  while (map && !mapSettled() && performance.now() < until) { await wait(120); draw(tNow); }
+  const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
+  if (!blob) return setStatus("The thumbnail couldn't be made in this browser.", true);
+  const slug = (S.title || S.name || "route").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "route";
+  const filename = `${slug}-thumbnail-${S.format.replace(":", "x")}.png`;
+  try {
+    await (await downloadsP).save({ filename, data: blob });
+    setStatus(`Saved ${filename} (${W} × ${H}).`);
+  } catch (e) {
+    setStatus(e && e.code === "declined" ? "Thumbnail not saved." : "The thumbnail couldn't be saved here.", !(e && e.code === "declined"));
+  }
+});
 async function saveVideo(downloads, blob, ext, tag = "") {
   const slug = (S.title || "route").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "route";
   const filename = `${slug}-${S.format.replace(":", "x")}${tag ? "-" + tag : ""}.${ext}`;
@@ -3453,6 +3529,63 @@ async function saveVideo(downloads, blob, ext, tag = "") {
     else if (code === "host_unavailable") setStatus("This app can't save files. Open the page in a browser or on a computer to export.", true);
     else setStatus("The video couldn't be saved here. Use Present and screen-record it instead.", true);
   }
+}
+
+document.getElementById("undo-btn").addEventListener("click", () => histGo(-1));
+document.getElementById("redo-btn").addEventListener("click", () => histGo(1));
+document.addEventListener("keydown", e => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k !== "z" && k !== "y") return;
+  // inside a text box the browser's own undo handles the typing
+  const a = document.activeElement;
+  if (a && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && /^(text|search|number|email|url)$/.test(a.type)))) return;
+  e.preventDefault();
+  histGo(k === "y" || e.shiftKey ? 1 : -1);
+});
+// files left behind by undo history from earlier visits, older than an hour and used by no trip, are cleared out
+async function sweepFiles() {
+  try {
+    const keys = await idb("readonly", st => st.getAllKeys());
+    const used = new Set();
+    for (const tr of Object.values(STORE.trips)) {
+      [tr.musicId, tr.logoId].forEach(id => id && used.add(id));
+      for (const s of tr.stops) [s.photoId, s.iconId].forEach(id => id && used.add(id));
+    }
+    for (const k of keys) {
+      const born = parseInt(String(k).slice(1, -5), 36);
+      if (!used.has(k) && born > 0 && Date.now() - born > 3.6e6) idb("readwrite", st => st.delete(k)).catch(() => {});
+    }
+  } catch (e) { /* storage unavailable */ }
+}
+
+// ---------- drag to reorder stops ----------
+function dragStop(e, li, i) {
+  if (e.button > 0 || S.stops.length < 2) return;
+  e.preventDefault();
+  const items = [...stopsEl.querySelectorAll("li.stop")];
+  const mids = items.map(x => { const r = x.getBoundingClientRect(); return r.top + r.height / 2; });
+  const y0 = e.clientY;
+  let to = i;
+  li.classList.add("dragging");
+  const h = e.currentTarget; h.setPointerCapture(e.pointerId);
+  const move = ev => {
+    const dy = ev.clientY - y0;
+    li.style.transform = `translateY(${dy}px)`;
+    const y = mids[i] + dy;
+    to = mids.filter((m, k) => k !== i && m < y).length;
+    items.forEach((x, k) => x.classList.toggle("drop-here", k !== i && ((to > i && k === to) || (to < i && k === to))));
+  };
+  const up = () => {
+    h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.removeEventListener("pointercancel", up);
+    li.classList.remove("dragging"); li.style.transform = "";
+    items.forEach(x => x.classList.remove("drop-here"));
+    if (to === i) return;
+    const [s] = S.stops.splice(i, 1); S.stops.splice(to, 0, s);
+    fixModes(); routeChanged();
+    setStatus(`Moved ${s.name} to stop ${to + 1}.`);
+  };
+  h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up);
 }
 
 // ---------- phone layout ----------
@@ -3498,6 +3631,8 @@ requestDraw();
 loadPhotos();
 renderMusic(); loadMusic();
 openSharedLink();
+histRecord();
+sweepFiles();
 window.addEventListener("resize", () => requestDraw());
 })();
 </script>
