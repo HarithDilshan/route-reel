@@ -237,6 +237,7 @@ button { cursor: pointer; }
         <button class="ghost" id="reverse-btn" type="button">Reverse order</button>
         <button class="ghost" id="clear-btn" type="button">Clear route</button>
         <button class="ghost" id="sample-btn" type="button">Load example</button>
+        <label class="ghost file-btn" id="gpx-btn">Import GPS track<input type="file" id="gpx-file" accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml" aria-label="Import a GPX or KML track"></label>
       </div>
     </section>
 
@@ -764,7 +765,7 @@ function buildTimeline() {
       leg.camTo = { ...camTo, p: PITCH.ride, b: headingAt(leg, 1) };
     }
     const h = hold(st[i]);
-    leg.hours = travelHours(mode, km, route);
+    leg.hours = st[i].hours > 0 ? +st[i].hours : travelHours(mode, km, route);
     if (h) {
       const w = { i, t0: leg.td1 + 0.3, t1: leg.td1 + 0.3 + h };
       if (S.cards && hasCard(st[i])) cards.push(w);
@@ -842,6 +843,17 @@ function travelHours(mode, km, route) {
   if (route && route.dur && ROAD_FACTOR[mode]) return route.dur / 3600 * ROAD_FACTOR[mode];
   const h = km / (SPEED[mode] || 50);
   return AIR.has(mode) ? h + 0.5 : h;      // take-off, climb and landing
+}
+// "6h 30m", "6:30", "45 min", "1d 4h", "2.5" (hours) -> hours; "" -> 0; unreadable -> null
+function parseDur(str) {
+  const t = String(str || "").trim().toLowerCase();
+  if (!t) return 0;
+  let m = t.match(/^(\d+):(\d{1,2})$/);
+  if (m) return +m[1] + +m[2] / 60;
+  if (/^\d+(\.\d+)?$/.test(t)) return +t;
+  const d = t.match(/(\d+(?:\.\d+)?)\s*d/), h = t.match(/(\d+(?:\.\d+)?)\s*h/), mi = t.match(/(\d+)\s*m/);
+  if (!d && !h && !mi) return null;
+  return (d ? +d[1] * 24 : 0) + (h ? +h[1] : 0) + (mi ? +mi[1] / 60 : 0);
 }
 function fmtDur(h) {
   const mins = Math.max(5, Math.round(h * 12) * 5);
@@ -1294,7 +1306,15 @@ function ensureRoute(a, b, kind) {
   });
   ROUTE_JOBS.set(key, job);
 }
+// a stop imported from a GPS file carries the real path that led to it
+const TRACKS = new WeakMap();
+function trackRoute(b) {
+  let r = TRACKS.get(b);
+  if (!r || r.src !== b.track) { r = packRoute(b.track, "track"); r.src = b.track; TRACKS.set(b, r); }
+  return r;
+}
 const routeFor = (a, b, mode) => {
+  if (b.track && b.track.length > 1) return trackRoute(b);
   const kind = S.routing ? routeKind(mode) : null;
   if (!kind) return null;
   const key = routeKey(a, b, kind);
@@ -2105,13 +2125,15 @@ function renderStops() {
       pick.append(ic, lb, caret);
       pick.addEventListener("click", () => { isOpen ? LEG_OPEN.delete(s) : LEG_OPEN.add(s); renderStops(); });
       const km = document.createElement("span"); km.className = "leg-km";
-      const kind = S.routing ? routeKind(mode) : null;
+      const tt = (d, r) => s.hours > 0 ? `${fmtDur(s.hours)} (your time)` : fmtDur(travelHours(mode, d, r));
+      const kind = s.track ? null : S.routing ? routeKind(mode) : null;
       const rkey = kind && routeKey(st[i - 1], s, kind);
       const rt = rkey ? ROUTES.get(rkey) : undefined;
-      if (!kind) { const d = haversine(st[i - 1], s); km.textContent = fmtKm(d) + (AIR.has(mode) ? " flight" : "") + ` · ${fmtDur(travelHours(mode, d, null))}`; }
+      if (s.track && s.track.length > 1) { const tr = trackRoute(s); km.textContent = `${fmtKm(tr.km)} GPS track · ${tt(tr.km, null)}`; }
+      else if (!kind) { const d = haversine(st[i - 1], s); km.textContent = fmtKm(d) + (AIR.has(mode) ? " flight" : "") + ` · ${tt(d, null)}`; }
       else if (rt === undefined) km.textContent = "finding route…";
-      else if (rt) km.textContent = `${fmtKm(rt.km)} by ${rt.kind === "rail" ? "rail" : "road"} · ${fmtDur(travelHours(mode, rt.km, rt))}`;
-      else { const d = haversine(st[i - 1], s); km.textContent = fmtKm(d) + ` straight line · ~${fmtDur(travelHours(mode, d * 1.3, null))}`; }
+      else if (rt) km.textContent = `${fmtKm(rt.km)} by ${rt.kind === "rail" ? "rail" : "road"} · ${tt(rt.km, rt)}`;
+      else { const d = haversine(st[i - 1], s); km.textContent = fmtKm(d) + ` straight line · ${s.hours > 0 ? "" : "~"}${tt(d * 1.3, null)}`; }
       if (rt === null) km.title = "No road or railway joins these stops in the map data, so this leg is drawn straight.";
       row.append(pick, km); leg.appendChild(row);
       if (isOpen) leg.appendChild(modePanel(s, i, mode));
@@ -2177,9 +2199,102 @@ function modePanel(s, i, mode) {
   lbl.appendChild(file); up.appendChild(lbl);
   const hint = document.createElement("span"); hint.className = "hint-line"; hint.textContent = "A PNG with a transparent background works best.";
   up.appendChild(hint);
-  p.append(grid, up);
+  const tr = document.createElement("div"); tr.className = "photo-row";
+  const tl = document.createElement("label"); tl.className = "hint-line"; tl.htmlFor = `leg-time-${i}`; tl.textContent = "Real travel time";
+  const ti = document.createElement("input"); ti.className = "text-in"; ti.type = "text"; ti.id = `leg-time-${i}`; ti.style.maxWidth = "190px";
+  ti.placeholder = "e.g. 6h 30m"; ti.value = s.hours > 0 ? fmtDur(s.hours) : "";
+  ti.addEventListener("change", () => {
+    const h = parseDur(ti.value);
+    if (h == null) return setStatus("Couldn't read that time. Try 6h 30m, 6:30 or 45 min.", true);
+    if (h > 0) s.hours = h; else delete s.hours;
+    setStatus(h > 0 ? `Travel time set to ${fmtDur(h)}.` : "Back to the estimated time.");
+    persist(); TL = null; buildTimeline(); renderStops(); requestDraw();
+  });
+  const th2 = document.createElement("span"); th2.className = "hint-line"; th2.textContent = "Leave empty to use the estimate.";
+  tr.append(tl, ti, th2);
+  p.append(grid, up, tr);
+  if (s.track) {
+    const rm = document.createElement("button"); rm.type = "button"; rm.className = "ghost"; rm.textContent = "Remove GPS track (use roads instead)";
+    rm.addEventListener("click", () => { delete s.track; LEG_OPEN.delete(s); routeChanged(); });
+    p.appendChild(rm);
+  }
   return p;
 }
+// ---------- GPS track import (GPX from phones, GoPro, Strava; KML from Google Maps / Earth) ----------
+function parseTrack(text) {
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) return null;
+  const tag = (el, n) => el.getElementsByTagName(n);
+  const timeOf = el => { const t = tag(el, "time")[0]; return t ? Date.parse(t.textContent) : NaN; };
+  const pt = el => [+el.getAttribute("lon"), +el.getAttribute("lat"), timeOf(el)];
+  let segs = [...tag(doc, "trkseg")].map(sg => [...tag(sg, "trkpt")].map(pt));
+  if (!segs.length) segs = [...tag(doc, "rte")].map(r => [...tag(r, "rtept")].map(pt));
+  if (!segs.length) {
+    for (const tr of tag(doc, "gx:Track")) {
+      const when = [...tag(tr, "when")].map(w => Date.parse(w.textContent));
+      segs.push([...tag(tr, "gx:coord")].map((c, k) => { const v = c.textContent.trim().split(/\s+/).map(Number); return [v[0], v[1], when[k]]; }));
+    }
+    for (const ls of tag(doc, "LineString")) {
+      const c = tag(ls, "coordinates")[0];
+      if (c) segs.push(c.textContent.trim().split(/\s+/).map(v => { const [lo, la] = v.split(",").map(Number); return [lo, la, NaN]; }));
+    }
+  }
+  segs = segs.map(sg => sg.filter(q => isFinite(q[0]) && isFinite(q[1]) && Math.abs(q[1]) <= 90)).filter(sg => sg.length > 1);
+  // segments that continue where the last one stopped become one leg
+  const legs = [];
+  for (const sg of segs) {
+    const last = legs[legs.length - 1];
+    if (last) { const e = last[last.length - 1]; if (kmFlat(e[0], e[1], sg[0][0], sg[0][1]) < 1) { last.push(...sg); continue; } }
+    legs.push(sg);
+  }
+  return legs;
+}
+// keep the shape, drop the jitter: points at least 15 m apart, at most 3000 per leg
+function thinTrack(sg) {
+  const out = [sg[0]];
+  for (const q of sg) { const e = out[out.length - 1]; if (kmFlat(e[0], e[1], q[0], q[1]) >= 0.015) out.push(q); }
+  if (out[out.length - 1] !== sg[sg.length - 1]) out.push(sg[sg.length - 1]);
+  const step = Math.ceil(out.length / 3000);
+  const kept = step > 1 ? out.filter((q, k) => k % step === 0 || k === out.length - 1) : out;
+  return kept.map(q => [+q[0].toFixed(5), +q[1].toFixed(5)]);
+}
+function placeName(lat, lon, fallback) {
+  let best = null, bd = 25;
+  for (const p of ALL) { const d = haversine(p, { lat, lon }); if (d < bd) { bd = d; best = p; } }
+  return best ? { name: best.name, country: best.country || "" } : { name: fallback, country: "" };
+}
+function modeFromSpeed(kmh) {
+  if (!(kmh > 0)) return "car";
+  if (kmh > 180) return "plane";
+  if (kmh > 22) return "car";
+  if (kmh > 9) return "bike";
+  return "walk";
+}
+document.getElementById("gpx-file").addEventListener("change", async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  let legs = null;
+  try { legs = parseTrack(await f.text()); } catch (err) { legs = null; }
+  if (!legs || !legs.length) return setStatus("No track found in that file. Export a GPX or KML track and try again.", true);
+  pause();
+  let prev = S.stops[S.stops.length - 1], added = 0;
+  for (const sg of legs) {
+    const a = sg[0], b = sg[sg.length - 1];
+    if (!prev || haversine(prev, { lat: a[1], lon: a[0] }) > 2) {
+      const st = { ...placeName(a[1], a[0], "Track start"), lat: a[1], lon: a[0] };
+      if (prev) st.mode = guessMode(prev, st);
+      S.stops.push(st); prev = st; added++;
+    }
+    const track = thinTrack(sg);
+    const km = packRoute(track, "track").km;
+    const hrs = isFinite(a[2]) && isFinite(b[2]) && b[2] > a[2] ? (b[2] - a[2]) / 3.6e6 : 0;
+    const end = { ...placeName(b[1], b[0], `Track end ${added + 1}`), lat: b[1], lon: b[0], mode: modeFromSpeed(hrs ? km / hrs : 0), track };
+    if (hrs) end.hours = hrs;
+    S.stops.push(end); prev = end; added++;
+  }
+  computeVisited(); routeChanged();
+  setStatus(`Imported ${legs.length} track${legs.length === 1 ? "" : "s"} (${added} stop${added === 1 ? "" : "s"} added). Rename stops or change the transport in the list.`);
+});
 function detailsChanged() {
   pause(); TL = null; buildTimeline(); tNow = TL.total; persist(); requestDraw();
 }
