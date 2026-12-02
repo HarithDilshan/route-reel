@@ -112,6 +112,8 @@ button { cursor: pointer; }
 .mode-grid button:hover { border-color: var(--accent); color: var(--fg); }
 .mode-grid button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .mode-grid button[aria-pressed="true"] svg { color: var(--accent-fg); }
+.mode-panel .seg { flex-wrap: wrap; }
+.mode-panel .seg button { flex: 1 1 auto; }
 .leg-km { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .icon-btn.more[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
 .has-details { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: inline-block; margin-left: 6px; vertical-align: middle; }
@@ -164,7 +166,7 @@ button { cursor: pointer; }
 .text-in { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
 
 /* stage */
-.frame { position: relative; width: 100%; margin: 0 auto; border-radius: 10px; overflow: hidden; background: #000; max-width: 100%; }
+.frame { position: relative; width: min(100%, calc(70vh * var(--ar, 1.7778))); margin: 0 auto; border-radius: 10px; overflow: hidden; background: #000; max-width: 100%; }
 .frame canvas { display: block; width: 100%; height: 100%; object-fit: contain; cursor: crosshair; }
 .frame.playing canvas { cursor: default; }
 .music-row { display: flex; gap: 8px; align-items: center; }
@@ -192,9 +194,65 @@ button { cursor: pointer; }
 @keyframes blink { 50% { opacity: 0.25; } }
 .foot { max-width: 1320px; margin: 22px auto 0; color: var(--muted); font-size: 12.5px; }
 
+.tabbar { display: none; }
+.card { scroll-margin-top: calc(var(--stage-h, 0px) + 12px); }
+body.presenting .tabbar { display: none; }
+body.presenting .stage { z-index: 1000; }
+.frame.pseudo-full { position: fixed; inset: 0; z-index: 1000; width: 100vw; height: 100dvh; max-width: none; border-radius: 0; aspect-ratio: auto !important; }
+
+/* phones and small tablets: the preview stays pinned at the top while you edit below it,
+   bigger touch targets, 16px inputs so iPhone doesn't zoom, and a tab bar to jump between sections */
 @media (max-width: 900px) {
-  .studio { grid-template-columns: minmax(0, 1fr); }
-  .stage { position: static; order: -1; padding: 12px; }
+  body { padding-block: 10px calc(76px + env(safe-area-inset-bottom, 0px)); }
+  .top { margin-bottom: 10px; }
+  .top p { font-size: 13px; }
+  .brand { font-size: 22px; }
+  .studio { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .stage { position: sticky; top: 0; z-index: 30; order: -1; padding: 10px 12px 8px; gap: 8px; border-radius: 0 0 16px 16px;
+    margin-inline: calc(-1 * max(16px, env(safe-area-inset-left, 0px))); padding-top: max(10px, env(safe-area-inset-top, 0px));
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28); }
+  body.typing .stage { position: static; box-shadow: none; }
+  .frame { width: min(100%, calc(30svh * var(--ar, 1.7778))); border-radius: 8px; }
+  .transport { flex-wrap: nowrap; gap: 8px; }
+  .play { width: 42px; height: 42px; }
+  .scrub { flex: 1 1 auto; flex-direction: column; align-items: stretch; gap: 0; }
+  .scrub input { height: 26px; }
+  .time { font-size: 11px; text-align: right; line-height: 1.2; }
+  .stage-btns { flex-wrap: nowrap; gap: 6px; }
+  .stage-btn { padding: 10px 12px; min-height: 42px; }
+  .wide-only { display: none; }
+  @media (max-width: 440px) { .narrow-hide { display: none; } #export-btn { padding-inline: 13px; } }
+  .status { font-size: 12px; min-height: 0; }
+  .status:empty { display: none; }
+  .map-hint { font-size: 11px; padding: 4px 9px; right: 6px; bottom: 6px; }
+  .tabbar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: var(--surface); border-top: 1px solid var(--line);
+    padding: 6px max(8px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px)); gap: 4px; }
+  .tabbar button { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 0; background: none; border-radius: 10px;
+    padding: 6px 2px; min-height: 48px; font-size: 11px; font-weight: 700; color: var(--muted); }
+  .tabbar button svg { width: 22px; height: 22px; }
+  .tabbar button[aria-current="true"] { color: var(--accent); background: var(--accent-soft); }
+
+  input:not([type="range"]):not([type="checkbox"]):not([type="file"]), select { font-size: 16px; }
+  .search input, .text-in, .trip-row select { padding-block: 11px; }
+  .details input[type="text"], .details input[type="number"] { padding: 10px; }
+  .stop { gap: 6px; padding: 8px 0; }
+  .stop-name input { padding: 5px 6px; }
+  .stop-tools { gap: 0; }
+  .icon-btn { width: 38px; height: 38px; }
+  .icon-btn svg { width: 18px; height: 18px; }
+  .mode-pick { padding: 6px 12px 6px 6px; min-height: 42px; }
+  .mode-grid { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
+  .mode-grid button { padding: 10px 4px 8px; }
+  .ghost { padding: 10px 14px; min-height: 42px; }
+  .seg button { min-height: 40px; }
+  .toggle { min-height: 40px; }
+  .toggle input { width: 20px; height: 20px; flex: none; }
+  .color-btn { width: 36px; height: 36px; }
+  .styles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .results li button { padding: 12px 10px; }
+  .results { max-height: 45vh; }
+  .range-row input { height: 32px; }
+  .foot { margin-bottom: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
 </style>
@@ -239,7 +297,7 @@ button { cursor: pointer; }
         <input id="city-search" type="search" placeholder="Add a stop: Kandy, Tokyo, Paris…" autocomplete="off" aria-label="Search for a place to add">
         <ul class="results" id="results" hidden></ul>
       </div>
-      <p class="hint-line">Search any town, beach, hotel or address worldwide. Or click the map to drop a pin. Use the photo button on a stop to add a day, note and photo.</p>
+      <p class="hint-line">Search any town, beach, hotel or address worldwide. Or tap or click the map to drop a pin. Use the photo button on a stop to add a day, note and photo.</p>
       <ol class="stops" id="stops"></ol>
       <label class="toggle"><input type="checkbox" id="opt-routing" checked> Follow real roads and railways (car, bus, tuk-tuk, train and other ground travel)</label>
       <div class="row-btns">
@@ -396,13 +454,20 @@ button { cursor: pointer; }
       <button class="play" id="play-btn" type="button" aria-label="Play"></button>
       <div class="scrub"><input type="range" id="scrub" min="0" max="1000" value="1000" aria-label="Timeline"><span class="time" id="time">0:00 / 0:00</span></div>
       <div class="stage-btns">
-        <button class="stage-btn" id="present-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Present</button>
-        <button class="stage-btn primary" id="export-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>Export video</button>
+        <button class="stage-btn" id="present-btn" type="button" aria-label="Present full screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="wide-only">Present</span></button>
+        <button class="stage-btn primary" id="export-btn" type="button" aria-label="Export video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span class="narrow-hide">Export</span><span class="wide-only">&nbsp;video</span></button>
       </div>
     </div>
     <p class="status" id="status" role="status"></p>
   </section>
 </main>
+<nav class="tabbar" id="tabbar" aria-label="Jump to a section">
+  <button type="button" data-to="route-h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h6.5"/></svg>Route</button>
+  <button type="button" data-to="look-h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.9 1.6-1.7 0-1.3-1-1.5-1-2.6 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.4-4-8.2-9-8.2Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="11" cy="7" r="1"/><circle cx="16" cy="8.5" r="1"/></svg>Look</button>
+  <button type="button" data-to="video-h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>Video</button>
+  <button type="button" data-to="brand-h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7Z"/></svg>Brand</button>
+  <button type="button" data-to="trips-h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16v12H4zM9 7V5h6v2"/></svg>Trips</button>
+</nav>
 <p class="foot">Export renders every frame after the map tiles load, then saves an MP4. Keep the tab open until it finishes.<br>Map &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, tiles by OpenFreeMap (OpenMapTiles). Routing: OSRM and FOSSGIS. Search: Photon by komoot. Terrain: Terrain Tiles on AWS. Satellite: Sentinel-2 cloudless 2016 by EOX IT Services GmbH (CC BY 4.0). Globe outlines: Natural Earth.</p>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
@@ -710,7 +775,7 @@ function setFormat() {
   sizeMapEl();
   const frame = document.getElementById("frame");
   frame.style.aspectRatio = `${W} / ${H}`;
-  frame.style.width = `min(100%, calc(70vh * ${W / H}))`;
+  frame.style.setProperty("--ar", W / H);
 }
 
 // ---------- camera ----------
@@ -3241,13 +3306,33 @@ async function countdown() {
   for (const n of [3, 2, 1]) { countdownEl.textContent = n; await wait(700); }
   countdownEl.hidden = true;
 }
+frameEl.addEventListener("click", leavePseudoFull, true);
+document.addEventListener("keydown", leavePseudoFull, true);
+let presentRun = 0;   // bumped when a presentation is left early, so the rest of it doesn't play
 document.getElementById("present-btn").addEventListener("click", async () => {
   if (!S.stops.length) return setStatus("Add at least one stop first.", true);
-  try { if (frameEl.requestFullscreen) await frameEl.requestFullscreen(); } catch (e) { /* fullscreen refused; present inline */ }
+  const run = ++presentRun;
+  let full = false;
+  const req = frameEl.requestFullscreen || frameEl.webkitRequestFullscreen;
+  try { if (req) { await req.call(frameEl); full = true; } } catch (e) { /* fullscreen refused */ }
+  if (!full && innerWidth <= 900) { frameEl.classList.add("pseudo-full"); document.body.classList.add("presenting"); }   // iPhone: fill the screen with the page instead
   pause(); await preloadMap(); tNow = 0; draw(0); syncTransport();
+  if (run !== presentRun) return;
   await countdown();
+  if (run !== presentRun) { countdownEl.hidden = true; return; }
   await playOnce();
+  if (run !== presentRun) return;
+  frameEl.classList.remove("pseudo-full"); document.body.classList.remove("presenting");
 });
+// a tap (or Escape) leaves the phone's fill-the-screen presentation; the tap doesn't drop a pin
+function leavePseudoFull(e) {
+  if (!frameEl.classList.contains("pseudo-full")) return;
+  if (e.type === "keydown" && e.key !== "Escape") return;
+  e.stopPropagation(); e.preventDefault();
+  presentRun++; countdownEl.hidden = true;
+  frameEl.classList.remove("pseudo-full"); document.body.classList.remove("presenting"); pause();
+  if (endResolve) { const r = endResolve; endResolve = null; r(); }
+}
 
 let recording = false;
 // saving: the Claude artifact runtime when present, otherwise a normal browser download
@@ -3369,6 +3454,36 @@ async function saveVideo(downloads, blob, ext, tag = "") {
     else setStatus("The video couldn't be saved here. Use Present and screen-record it instead.", true);
   }
 }
+
+// ---------- phone layout ----------
+const stageEl = document.querySelector(".stage");
+if ("ResizeObserver" in window) new ResizeObserver(() => {
+  const pinned = getComputedStyle(stageEl).position === "sticky" && innerWidth <= 900;
+  document.documentElement.style.setProperty("--stage-h", pinned ? stageEl.offsetHeight + "px" : "0px");
+}).observe(stageEl);
+// while typing on a phone the keyboard takes half the screen, so the pinned preview lets go
+const TYPED = /^(text|search|number|email|url)$/;
+document.querySelector(".panel").addEventListener("focusin", e => { if ((e.target.tagName === "INPUT" && TYPED.test(e.target.type)) || e.target.tagName === "TEXTAREA") document.body.classList.add("typing"); });
+document.querySelector(".panel").addEventListener("focusout", () => setTimeout(() => {
+  const a = document.activeElement;
+  if (!(a && a.tagName === "INPUT" && TYPED.test(a.type))) document.body.classList.remove("typing");
+}, 80));
+const tabBtns = [...document.querySelectorAll("#tabbar button")];
+tabBtns.forEach(b => b.addEventListener("click", () => {
+  document.body.classList.remove("typing");
+  document.getElementById(b.dataset.to).closest(".card").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+}));
+function markTab() {
+  const top = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--stage-h")) || 0) + 60;
+  // the tabs aren't in page order, so pick the section whose top most recently scrolled past
+  let best = null, bestTop = -Infinity;
+  for (const b of tabBtns) { const r = document.getElementById(b.dataset.to).closest(".card").getBoundingClientRect(); if (r.top <= top && r.top > bestTop) { bestTop = r.top; best = b; } }
+  const cur = best || document.querySelector('#tabbar button[data-to="trips-h"]');
+  tabBtns.forEach(b => b.setAttribute("aria-current", String(b === cur)));
+}
+addEventListener("scroll", () => requestAnimationFrame(markTab), { passive: true });
+markTab();
+if (matchMedia("(pointer: coarse)").matches) document.getElementById("map-hint").textContent = "Tap the map to drop a pin";
 
 // ---------- boot ----------
 initMap();
