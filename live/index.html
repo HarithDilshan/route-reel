@@ -252,6 +252,8 @@ button { cursor: pointer; }
         <label class="toggle"><input type="checkbox" id="opt-labels" checked> Place names</label>
         <label class="toggle"><input type="checkbox" id="opt-km" checked> Distance counter</label>
         <label class="toggle"><input type="checkbox" id="opt-legicons" checked> Transport icons on finished legs</label>
+        <label class="toggle"><input type="checkbox" id="opt-leginfo" checked> Leg banner (from → to, distance, travel time)</label>
+        <label class="toggle"><input type="checkbox" id="opt-captions"> Subtitles from stop notes (good for Shorts and Reels)</label>
         <label class="toggle"><input type="checkbox" id="opt-visited" checked> Highlight visited countries</label>
       </div>
       <div class="field"><span class="label">Map detail</span>
@@ -470,7 +472,7 @@ const SAMPLE = () => ({
     { name: "Galle", country: "Sri Lanka", lat: 6.0535, lon: 80.2210, mode: "bus", kind: "view", day: "Day 9", nights: 1, note: "Walking the old fort walls" }
   ]
 });
-const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full" };
+const DEFAULTS = { mapStyle: "atlas", routeColor: "auto", format: "16:9", camera: "follow", speed: 2.5, labels: true, km: true, visited: true, towns: true, water: true, countries: true, cards: true, hold: 2, globe: true, terrain: true, depth: true, roads: true, rails: true, zoom: "normal", legIcons: true, routing: true, view: "flat", sfx: true, musicVol: 0.8, musicId: null, musicName: "", quality: "1080", fps: 30, length: "full", legInfo: true, captions: false };
 const ZOOM_LIMIT = { normal: 10, closer: 60, closest: 400 };
 // ride-along camera: the narrowest strip of ground (km across the frame) for each closeness
 const RIDE_KM = { normal: 30, closer: 10, closest: 3 };
@@ -722,10 +724,16 @@ function buildTimeline() {
   const ride = S.camera === "ride";
   const follow = S.camera === "follow" || ride;
   const legs = [];
-  const hold = s => (S.cards && hasCard(s)) ? +S.hold : 0;
+  const noteOf = s => (s && s.note && s.note.trim()) || "";
+  const hold = s => ((S.cards && hasCard(s)) || (S.captions && noteOf(s))) ? +S.hold : 0;
+  const caps = [];   // { i, t0, t1 } when each stop's note shows as a subtitle
   const off = S.globe && n ? GLOBE_T : 0;   // the globe intro plays first, then the flat map takes over
   const cards = [];   // { i, t0, t1 } when each stop card is on screen
-  if (n && hold(st[0])) cards.push({ i: 0, t0: off + 0.5, t1: off + 0.5 + hold(st[0]) });
+  if (n && hold(st[0])) {
+    const w = { i: 0, t0: off + 0.5, t1: off + 0.5 + hold(st[0]) };
+    if (S.cards && hasCard(st[0])) cards.push(w);
+    if (S.captions && noteOf(st[0])) caps.push(w);
+  }
   const intro = off + (n && hold(st[0]) ? 0.5 + hold(st[0]) + 0.4 : 1.0);
   let t = intro;
   let prevCam = follow && n > 1 ? tilted(fitCam([st[0], st[1]]), PITCH.fit) : whole;
@@ -756,7 +764,12 @@ function buildTimeline() {
       leg.camTo = { ...camTo, p: PITCH.ride, b: headingAt(leg, 1) };
     }
     const h = hold(st[i]);
-    if (h) cards.push({ i, t0: leg.td1 + 0.3, t1: leg.td1 + 0.3 + h });
+    leg.hours = travelHours(mode, km, route);
+    if (h) {
+      const w = { i, t0: leg.td1 + 0.3, t1: leg.td1 + 0.3 + h };
+      if (S.cards && hasCard(st[i])) cards.push(w);
+      if (S.captions && noteOf(st[i])) caps.push(w);
+    }
     leg.t1 = leg.td1 + 0.35 + (h ? h + 0.35 : 0);
     appear.push(leg.td1);
     legs.push(leg);
@@ -766,7 +779,7 @@ function buildTimeline() {
   const outroMove = follow && n > 1 ? 1.2 : 0;
   const outro = { t0: t, t1: t + outroMove, camFrom: prevCam };
   const total = n ? t + outroMove + 1.8 : 0;
-  TL = { st, whole, legs, intro, introCam, appear, outro, total, totalKm: cum, cards, off };
+  TL = { st, whole, legs, intro, introCam, appear, outro, total, totalKm: cum, cards, caps, off };
 }
 function camAt(t) {
   if (!TL.legs.length) return TL.whole;
@@ -817,6 +830,24 @@ function rideCam(L, p) {
   let cx = 0, cy = 0;
   for (const k of [-1, -0.5, 0, 0.5, 1]) { const [x, y] = geoAtKm(L, d + k * win); cx += x; cy += y; }
   return is3D() ? { cx: cx / 5, cy: cy / 5, s: L.rideS, p: PITCH.ride, b: headingAt(L, p) } : { cx: cx / 5, cy: cy / 5, s: L.rideS };
+}
+
+// ---------- travel times ----------
+// road legs use the router's driving time (adjusted for slower vehicles); everything else uses a typical speed
+const SPEED = { plane: 750, seaplane: 250, helicopter: 200, car: 65, taxi: 65, camper: 55, bus: 45, train: 50, tuktuk: 30, motorbike: 55, bike: 15, boat: 25, ship: 30, cablecar: 12, walk: 4.5, custom: 60 };
+const ROAD_FACTOR = { car: 1, taxi: 1, custom: 1, camper: 1.15, bus: 1.35, tuktuk: 1.5, motorbike: 1.05, bike: 1, walk: 1 };
+const BY = { plane: "flight", seaplane: "by seaplane", helicopter: "by helicopter", car: "by car", taxi: "by taxi", camper: "by camper van", bus: "by bus", train: "by train",
+  tuktuk: "by tuk-tuk", motorbike: "by motorbike", bike: "by bike", boat: "by ferry", ship: "by ship", cablecar: "by cable car", walk: "on foot", custom: "" };
+function travelHours(mode, km, route) {
+  if (route && route.dur && ROAD_FACTOR[mode]) return route.dur / 3600 * ROAD_FACTOR[mode];
+  const h = km / (SPEED[mode] || 50);
+  return AIR.has(mode) ? h + 0.5 : h;      // take-off, climb and landing
+}
+function fmtDur(h) {
+  const mins = Math.max(5, Math.round(h * 12) * 5);
+  if (mins < 60) return `${mins} min`;
+  if (mins < 48 * 60) { const hh = Math.floor(mins / 60), mm = mins % 60; return mm ? `${hh} h ${mm} min` : `${hh} h`; }
+  const d = Math.floor(mins / 1440), hh = Math.round((mins % 1440) / 60); return hh ? `${d} d ${hh} h` : `${d} d`;
 }
 
 // ---------- drawing ----------
@@ -1125,12 +1156,12 @@ const routeKind = mode => mode === "train" ? "rail" : mode === "bike" ? "bike" :
 const OSRM = { car: "https://router.project-osrm.org/route/v1/driving/", bike: "https://routing.openstreetmap.de/routed-bike/route/v1/driving/", foot: "https://routing.openstreetmap.de/routed-foot/route/v1/driving/" };
 const RCACHE_KEY = "routeReel.live.routes";
 let RCACHE = {}; try { RCACHE = JSON.parse(localStorage.getItem(RCACHE_KEY) || "{}") || {}; } catch (e) {}
-function packRoute(coords, kind) {
+function packRoute(coords, kind, dur) {
   const pts = new Float64Array(coords.length * 2);
   coords.forEach((c, i) => { pts[2 * i] = c[0]; pts[2 * i + 1] = c[1]; });
   const cum = new Float64Array(coords.length);
   for (let i = 1; i < cum.length; i++) cum[i] = cum[i - 1] + kmFlat(pts[2 * i - 2], pts[2 * i - 1], pts[2 * i], pts[2 * i + 1]);
-  return { pts, cum, km: cum[cum.length - 1], kind };
+  return { pts, cum, km: cum[cum.length - 1], kind, dur };
 }
 // the offline rail lines are stored at ~1 km precision; round the corners so close-ups show a curving track
 function smoothRoute(r) {
@@ -1149,16 +1180,18 @@ function smoothRoute(r) {
 }
 async function osrmRoute(a, b, profile) {
   const key = `${profile}|${a.lon.toFixed(5)},${a.lat.toFixed(5)};${b.lon.toFixed(5)},${b.lat.toFixed(5)}`;
-  if (RCACHE[key]) return packRoute(RCACHE[key], "roads");
+  const hit = RCACHE[key];
+  if (hit) return Array.isArray(hit) ? packRoute(hit, "roads") : packRoute(hit.c, "roads", hit.d);
   const r = await fetch(`${OSRM[profile]}${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`);
   if (!r.ok) return null;
   const j = await r.json();
   if (j.code !== "Ok" || !j.routes || !j.routes.length) return null;
   const coords = [[a.lon, a.lat], ...j.routes[0].geometry.coordinates.map(c => [+c[0].toFixed(5), +c[1].toFixed(5)]), [b.lon, b.lat]];
-  RCACHE[key] = coords;
+  const dur = j.routes[0].duration;
+  RCACHE[key] = { c: coords, d: dur };
   const keys = Object.keys(RCACHE); if (keys.length > 60) delete RCACHE[keys[0]];
-  try { localStorage.setItem(RCACHE_KEY, JSON.stringify(RCACHE)); } catch (e) { RCACHE = { [key]: coords }; }
-  return packRoute(coords, "roads");
+  try { localStorage.setItem(RCACHE_KEY, JSON.stringify(RCACHE)); } catch (e) { RCACHE = { [key]: RCACHE[key] }; }
+  return packRoute(coords, "roads", dur);
 }
 const ROUTES = new Map();         // key -> { pts: Float64Array [lon,lat,...], cum: km so far at each point, km, kind } | null
 const ROUTE_JOBS = new Map();     // key -> Promise while finding
@@ -1638,6 +1671,52 @@ function eyebrowFor(s) {
   if (s.nights > 0) parts.push(`${s.nights} night${s.nights == 1 ? "" : "s"}`);
   return parts.join(" · ").toUpperCase();
 }
+let CARD_TOP = Infinity, CARD_SIDE = "";
+// top banner while a leg plays: "Kandy → Ella", then "157 km · 3 h 50 min by train"
+function drawLegBanner(L, k, th) {
+  if (k <= 0) return;
+  ctx.save();
+  const title = `${L.a.name} → ${L.b.name}`, sub = [fmtKm(L.km), fmtDur(L.hours) + (BY[L.mode] ? " " + BY[L.mode] : "")].join(" · ");
+  ctx.font = `800 ${36 * U}px "Bricolage Grotesque", "Manrope", sans-serif`;
+  const tw = ctx.measureText(title).width;
+  ctx.font = `600 ${24 * U}px "JetBrains Mono", monospace`;
+  const sw = ctx.measureText(sub).width;
+  const icon = 64 * U, pad = 22 * U, h = 96 * U;
+  const w = Math.min(W - 88 * U, icon + pad * 2 + 14 * U + Math.max(tw, sw));
+  let x = (W - w) / 2, y = 44 * U;
+  for (const r of CHIPS) if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) y = r.y + r.h + 14 * U;
+  const e = easeOutBack(clamp01(k));
+  ctx.globalAlpha = clamp01(k * 1.4); ctx.translate(0, (e - 1) * 30 * U);
+  ctx.shadowColor = "rgba(0,0,0,.22)"; ctx.shadowBlur = 20 * U; ctx.shadowOffsetY = 6 * U;
+  rr(ctx, x, y, w, h, h / 2); ctx.fillStyle = th.chipBg; ctx.fill();
+  ctx.shadowColor = "transparent";
+  drawModeBadge(x + pad + icon / 2 - 4 * U, y + h / 2, 0.92, 0, L, th);
+  const tx = x + pad + icon + 10 * U, tmax = w - (tx - x) - pad;
+  ctx.fillStyle = th.text; ctx.textBaseline = "alphabetic";
+  ctx.font = `800 ${36 * U}px "Bricolage Grotesque", "Manrope", sans-serif`;
+  ctx.fillText(title, tx, y + 44 * U, tmax);
+  ctx.globalAlpha *= 0.78; ctx.font = `600 ${24 * U}px "JetBrains Mono", monospace`;
+  ctx.fillText(sub, tx, y + 76 * U, tmax);
+  ctx.restore();
+}
+// TikTok-style subtitle near the bottom, kept clear of the distance counter and stop cards
+function drawCaption(text, k, th) {
+  if (k <= 0 || !text) return;
+  ctx.save();
+  const m = 44 * U, fs = (S.format === "9:16" ? 50 : 42) * U, lh = fs * 1.22, padX = 30 * U, padY = 18 * U;
+  ctx.font = `800 ${fs}px "Bricolage Grotesque", "Manrope", sans-serif`;
+  let cx = W / 2, maxW = Math.min(W - 2 * m, 1150 * U);
+  if (CARD_SIDE === "right") { const cb = cardBox(); maxW = Math.min(maxW, W - cb.w - 3 * m - 2 * padX); cx = (W - cb.w - m) / 2; }
+  const lines = wrapLines(ctx, text, maxW - 2 * padX, 3);
+  const bw = Math.max(...lines.map(l => ctx.measureText(l).width)) + 2 * padX, bh = lines.length * lh + 2 * padY;
+  let y = H - m - bh - (S.km && TL.legs.length ? 130 * U : 0);
+  if (CARD_SIDE === "bottom" && y + bh > CARD_TOP - 20 * U) y = CARD_TOP - 20 * U - bh;
+  ctx.globalAlpha = clamp01(k * 1.5);
+  rr(ctx, cx - bw / 2, y, bw, bh, 16 * U); ctx.fillStyle = "rgba(10,12,16,.78)"; ctx.fill();
+  ctx.fillStyle = "#FFFFFF"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  lines.forEach((l, i) => ctx.fillText(l, cx, y + padY + i * lh + fs * 0.08));
+  ctx.restore();
+}
 function drawCard(s, k, th) {
   if (k <= 0) return;
   const box = cardBox(), cw = box.w, m = box.m, pad = 28 * U;
@@ -1646,11 +1725,13 @@ function drawCard(s, k, th) {
   const eyebrow = eyebrowFor(s);
   ctx.save();
   ctx.font = `500 ${27 * U}px "Manrope", sans-serif`;
-  const note = s.note && s.note.trim() ? wrapLines(ctx, s.note.trim(), cw - 2 * pad, 3) : [];
+  // with subtitles on, the note is already on screen as a caption, so the card shows just the place
+  const note = s.note && s.note.trim() && !S.captions ? wrapLines(ctx, s.note.trim(), cw - 2 * pad, 3) : [];
   const ch = ph + pad + (eyebrow ? 34 * U : 0) + 58 * U + note.length * 38 * U + pad - (note.length ? 0 : 6 * U);
   let x = W - m - cw, y;
   if (box.side === "right") y = Math.max(m, Math.min(H - m - ch - (S.km ? 130 * U : 0), (H - ch) / 2));
   else { x = m; y = H - m - ch - (S.km && TL.legs.length ? 130 * U : 0); }
+  CARD_TOP = Math.min(CARD_TOP, y + (1 - easeOutBack(clamp01(k))) * 40 * U); CARD_SIDE = box.side;
   const e = easeOutBack(clamp01(k));
   ctx.globalAlpha = clamp01(k * 1.4);
   ctx.translate(0, (1 - e) * 40 * U);
@@ -1737,10 +1818,19 @@ function draw(t) {
     ctx.save(); ctx.globalAlpha = clamp01((TL.off - t) / GLOBE_FADE); ctx.drawImage(gcan, 0, 0); ctx.restore();
   }
   drawChips(t, th, dist);
+  if (S.legInfo !== false) for (const L of TL.legs) {
+    const end = L.td1 + 0.6;
+    if (t >= L.t0 && t <= end) drawLegBanner(L, Math.min((t - L.t0) / 0.35, (end - t) / 0.35), th);
+  }
+  CARD_TOP = Infinity; CARD_SIDE = "";
   for (const cd of TL.cards) {
     if (t < cd.t0 || t > cd.t1) continue;
     const k = Math.min((t - cd.t0) / 0.4, (cd.t1 - t) / 0.3);
     drawCard(TL.st[cd.i], k, th);
+  }
+  if (S.captions) for (const cp of TL.caps || []) {
+    if (t < cp.t0 || t > cp.t1) continue;
+    drawCaption(TL.st[cp.i].note.trim(), Math.min((t - cp.t0) / 0.3, (cp.t1 - t) / 0.25), th);
   }
   // data credits, small in the corner (OpenStreetMap requires it; EOX imagery is CC BY 4.0)
   ctx.save(); ctx.font = `600 ${14 * U}px "Manrope", sans-serif`; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
@@ -2018,10 +2108,10 @@ function renderStops() {
       const kind = S.routing ? routeKind(mode) : null;
       const rkey = kind && routeKey(st[i - 1], s, kind);
       const rt = rkey ? ROUTES.get(rkey) : undefined;
-      if (!kind) km.textContent = fmtKm(haversine(st[i - 1], s)) + (AIR.has(mode) ? " flight" : "");
+      if (!kind) { const d = haversine(st[i - 1], s); km.textContent = fmtKm(d) + (AIR.has(mode) ? " flight" : "") + ` · ${fmtDur(travelHours(mode, d, null))}`; }
       else if (rt === undefined) km.textContent = "finding route…";
-      else if (rt) km.textContent = `${fmtKm(rt.km)} by ${rt.kind === "rail" ? "rail" : "road"}`;
-      else km.textContent = fmtKm(haversine(st[i - 1], s)) + " straight line";
+      else if (rt) km.textContent = `${fmtKm(rt.km)} by ${rt.kind === "rail" ? "rail" : "road"} · ${fmtDur(travelHours(mode, rt.km, rt))}`;
+      else { const d = haversine(st[i - 1], s); km.textContent = fmtKm(d) + ` straight line · ~${fmtDur(travelHours(mode, d * 1.3, null))}`; }
       if (rt === null) km.title = "No road or railway joins these stops in the map data, so this leg is drawn straight.";
       row.append(pick, km); leg.appendChild(row);
       if (isOpen) leg.appendChild(modePanel(s, i, mode));
@@ -2299,11 +2389,11 @@ ROUTE_COLORS.forEach(c => {
 const titleIn = document.getElementById("title-in");
 titleIn.value = S.title || "";
 titleIn.addEventListener("input", () => { S.title = titleIn.value; persist(); requestDraw(); });
-[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"]].forEach(([id, key]) => {
+[["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"]].forEach(([id, key]) => {
   const el = document.getElementById(id); el.checked = !!S[key];
   el.addEventListener("change", () => {
     S[key] = el.checked; baseKey = "";
-    if (key === "cards" || key === "km" || key === "globe" || key === "routing") routeChanged(); else { persist(); requestDraw(); }
+    if (key === "cards" || key === "km" || key === "globe" || key === "routing" || key === "captions") routeChanged(); else { persist(); requestDraw(); }
   });
 });
 const holdEl = document.getElementById("hold"), holdOut = document.getElementById("hold-out");
@@ -2336,7 +2426,7 @@ function syncControls() {
 const tripSel = document.getElementById("trip-select");
 const tripName = document.getElementById("trip-name");
 const tripDel = document.getElementById("trip-del");
-const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"]];
+const TOGGLE_IDS = [["opt-labels", "labels"], ["opt-km", "km"], ["opt-visited", "visited"], ["opt-towns", "towns"], ["opt-water", "water"], ["opt-countries", "countries"], ["opt-cards", "cards"], ["opt-globe", "globe"], ["opt-terrain", "terrain"], ["opt-roads", "roads"], ["opt-rails", "rails"], ["opt-legicons", "legIcons"], ["opt-routing", "routing"], ["opt-sfx", "sfx"], ["opt-leginfo", "legInfo"], ["opt-captions", "captions"]];
 function renderTrips() {
   const ids = Object.keys(STORE.trips);
   tripSel.innerHTML = "";
